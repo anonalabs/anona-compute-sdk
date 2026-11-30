@@ -63,8 +63,8 @@ func newDoctorCmd(a *app) *cobra.Command {
   config     which profile and config file are used, and where the credential
              comes from (--api-key, ANONA_COMPUTE_API_KEY, ANONA_API_KEY or E2B_API_KEY, the
              config file, or a browser login in the keychain or credentials.json)
-  api        the gateway answers at the API URL (GET /healthz), and how fast
-  auth       the gateway accepts the credential (as whoami checks it)
+  api        Anona Compute answers at the API URL (GET /healthz), and how fast
+  auth       Anona Compute accepts the credential (as whoami checks it)
   templates  the built-in templates can be listed from the template catalog
   ssh        the ssh binary is on PATH (needed by ssh, scp and the MCP ssh tool)
 
@@ -165,7 +165,7 @@ func (a *app) doctor() []doctorCheck {
 	}
 	apiDetail := s.APIURL + " is up"
 	if v := a.gatewayVersion(hc, base); v != "" {
-		apiDetail += ", gateway " + v
+		apiDetail += ", server " + v
 	}
 	apiDetail += ", CLI " + a.version
 	add(doctorCheck{Check: "api", Status: "ok", Detail: apiDetail, LatencyMS: &ms})
@@ -184,11 +184,11 @@ func (a *app) doctor() []doctorCheck {
 		if exitCodeFor(err) == ExitAuth {
 			hint = ": sign in again with `anona-compute login`, or check the API key"
 		}
-		add(doctorCheck{Check: "auth", Status: "fail", Detail: "the gateway refused the credential: " + errWithRequest(err) + hint})
+		add(doctorCheck{Check: "auth", Status: "fail", Detail: "Anona Compute refused the credential: " + errWithRequest(err) + hint})
 		skip("templates")
 		return append(out, a.sshCheck())
 	}
-	add(doctorCheck{Check: "auth", Status: "ok", Detail: "the gateway accepts the credential"})
+	add(doctorCheck{Check: "auth", Status: "ok", Detail: "Anona Compute accepts the credential"})
 
 	// templates
 	cat, err := a.templateCatalog(cl)
@@ -196,7 +196,7 @@ func (a *app) doctor() []doctorCheck {
 	case err != nil:
 		add(doctorCheck{Check: "templates", Status: "fail", Detail: "the template catalog failed: " + errWithRequest(err)})
 	case cat == nil:
-		add(doctorCheck{Check: "templates", Status: "warn", Detail: "this gateway has no template catalog, so built-in templates cannot be listed"})
+		add(doctorCheck{Check: "templates", Status: "warn", Detail: "this server has no template catalog, so built-in templates cannot be listed"})
 	default:
 		var names []string
 		for _, e := range cat.Templates {

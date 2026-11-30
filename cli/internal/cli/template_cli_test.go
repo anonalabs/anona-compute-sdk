@@ -133,7 +133,7 @@ func TestTemplateListSizeAndUsage(t *testing.T) {
 		t.Errorf("--json rows %v", rows)
 	}
 	info := e.must("template", "info", "big").stdout
-	if !strings.Contains(info, "Storage      2.1 GiB (current build; your team's storage total also counts the previous build, kept for rollback)") ||
+	if !strings.Contains(info, "Storage      2.1 GiB (current build; your team's storage total also counts the previous build, kept for rollback, and each extra sandbox size the template has been started at)") ||
 		strings.Contains(info, "4.2 GiB") {
 		t.Errorf("template info:\n%s", info)
 	}

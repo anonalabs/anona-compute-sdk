@@ -15,7 +15,7 @@ func TestDoctor(t *testing.T) {
 	}
 	for _, want := range []string{
 		"ok    config     profile default", "API key from ANONA_COMPUTE_API_KEY e2b_", "4567",
-		"ok    api        " + e.url + " is up, gateway fake-1, CLI " + testVersion,
+		"ok    api        " + e.url + " is up, server fake-1, CLI " + testVersion,
 		"ok    auth", "ok    templates  7 built-in: base, python", "ssh",
 	} {
 		if !strings.Contains(r.stdout, want) {

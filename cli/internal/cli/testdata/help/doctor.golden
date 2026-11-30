@@ -3,8 +3,8 @@ Check, one line each, everything a command needs, and say what is wrong:
   config     which profile and config file are used, and where the credential
              comes from (--api-key, ANONA_COMPUTE_API_KEY, ANONA_API_KEY or E2B_API_KEY, the
              config file, or a browser login in the keychain or credentials.json)
-  api        the gateway answers at the API URL (GET /healthz), and how fast
-  auth       the gateway accepts the credential (as whoami checks it)
+  api        Anona Compute answers at the API URL (GET /healthz), and how fast
+  auth       Anona Compute accepts the credential (as whoami checks it)
   templates  the built-in templates can be listed from the template catalog
   ssh        the ssh binary is on PATH (needed by ssh, scp and the MCP ssh tool)
 

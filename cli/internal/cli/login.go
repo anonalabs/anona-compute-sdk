@@ -86,13 +86,13 @@ func newLoginCmd(a *app) *cobra.Command {
 Without flags, anona-compute login starts a device sign-in (RFC 8628): it prints a
 URL and a code, opens the browser, and waits while you sign in to the
 dashboard, check the code, pick the organization and approve. The CLI then
-holds a dashboard session for this machine and trades it for gateway tokens
+holds a dashboard session for this machine and trades it for API tokens
 that last 15 minutes. The session secret is stored in the OS keychain when
 one is available, else in credentials.json (mode 0600) next to config.toml;
 ANONA_COMPUTE_CREDENTIAL_STORE=file|keyring forces one. anona-compute logout revokes it.
 
 --with-api-key reads an API key (ac_ + 40 lowercase hex characters) from
-stdin, saves it to the profile, and checks it against the gateway (an
+stdin, saves it to the profile, and checks it against the API (an
 invalid key is still saved, and the command exits 3; --no-verify skips the
 check).
 
@@ -109,7 +109,7 @@ else https://<domain>.`,
 	f := c.Flags()
 	f.BoolVar(&withKey, "with-api-key", false, "read an API key from stdin instead of signing in through the browser")
 	f.BoolVar(&noBrowser, "no-browser", false, "print the sign-in URL but do not open a browser")
-	f.BoolVar(&noVerify, "no-verify", false, "with --with-api-key: save the key without checking it against the gateway")
+	f.BoolVar(&noVerify, "no-verify", false, "with --with-api-key: save the key without checking it against the API")
 	f.StringVar(&org, "org", "", "organization slug to act in (default: the one picked in the browser)")
 	f.StringVar(&a.webURL, "web-url", "", "dashboard URL (env ANONA_COMPUTE_WEB_URL; default https://<domain>)")
 	return c
@@ -188,7 +188,7 @@ func (a *app) loginWithKey(verify bool) error {
 		if a.json() {
 			a.emit(out)
 		} else {
-			fmt.Fprintf(a.stderr, "Saved API key to profile %q, but the gateway rejected it (%d)\n", name, st)
+			fmt.Fprintf(a.stderr, "Saved API key to profile %q, but the API rejected it (%d)\n", name, st)
 		}
 		return silentExit(ExitAuth)
 	default:
@@ -390,7 +390,7 @@ func newLogoutCmd(a *app) *cobra.Command {
 		Use:   "logout",
 		Short: "Sign out: revoke the CLI session on the dashboard and remove local credentials",
 		Long: `Sign out of the selected profile. A browser login's session is deleted on
-the dashboard first (gateway tokens already issued from it stop working
+the dashboard first (API tokens already issued from it stop working
 within seconds), then removed from the keychain or
 credentials file. An API key saved with --with-api-key is removed from the
 profile (revoke the key itself in the dashboard).`,
@@ -452,7 +452,7 @@ func newWhoamiCmd(a *app) *cobra.Command {
 		Short: "Show who the CLI is signed in as",
 		Long: `Show the account behind the current credentials. For a browser login this
 asks the dashboard (user, organization, role); for an API key it checks the
-key against the gateway.`,
+key against the API.`,
 		Args: noArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cl, s, err := a.client()

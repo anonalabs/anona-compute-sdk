@@ -43,6 +43,9 @@ func (a *app) printBilling(b *api.Billing) {
 	if l.MonthlyCreditUSD > 0 {
 		fmt.Fprintf(a.stdout, "Monthly credit  $%.2f, included with the plan each month\n", l.MonthlyCreditUSD)
 	}
+	if b.FreeCredit != nil {
+		fmt.Fprintf(a.stdout, "Free credit     %s\n", freeCreditText(b.FreeCredit))
+	}
 	if l.SpendCapUSD != nil {
 		action := ""
 		if l.SpendCapAction != "" {
@@ -168,22 +171,22 @@ func newUsageCmd(a *app) *cobra.Command {
 	c := &cobra.Command{
 		Use:   "usage",
 		Short: "Show usage and cost for a billing period",
-		Long: `Show the organization's usage and cost for a billing period (GET /v1/usage on the gateway):
+		Long: `Show the organization's usage and cost for a billing period (GET /v1/usage):
 meters, totals with the part not yet rated, a projection for the current month, and the
 most expensive sandboxes.
 
 A month on a paid plan is shown against the vCPU-hours and egress it includes each month.
 On Free what is included is once per person, in total, not a month's: the month's use is
-shown, with what is left where the gateway reports it; the dashboard always shows what is left.
+shown, with what is left where the API reports it; the dashboard always shows what is left.
 
 --top N lists the N most expensive sandboxes, reading as many pages of up to 1000 as it
 takes; --sandbox ID shows one sandbox's row instead. With --json, --top N puts that many
-rows in the document's sandboxes (without --top it holds the gateway's default page of 50),
+rows in the document's sandboxes (without --top it holds the API's default page of 50),
 and next_cursor is set when more remain.
 
 Browser logins of any role may read usage; API keys need the usage:read scope.
 --billing prints the plan, rates and invoices instead (GET /v1/billing): owners and admins,
-or keys with billing:read. --json prints the gateway's whole document, with snake_case keys.`,
+or keys with billing:read. --json prints the API's whole document, with snake_case keys.`,
 		Args: noArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if !periodRE.MatchString(period) {
@@ -249,6 +252,8 @@ or keys with billing:read. --json prints the gateway's whole document, with snak
 			// credit the team was given.
 			switch {
 			case t.CreditUSD <= 0:
+			case u.FreeCredit != nil:
+				fmt.Fprintf(a.stdout, "Charged to the free credit  $%.4f\n", t.CreditUSD)
 			case u.Included != nil:
 				fmt.Fprintf(a.stdout, "Covered by included usage  $%.4f\n", t.CreditUSD)
 			default:
@@ -257,6 +262,16 @@ or keys with billing:read. --json prints the gateway's whole document, with snak
 			fmt.Fprintf(a.stdout, "Due     $%.4f\n", t.DueUSD)
 			if t.ProjectedUSD != nil {
 				fmt.Fprintf(a.stdout, "Projected for the month $%.2f\n", *t.ProjectedUSD)
+			}
+			if fc := u.FreeCredit; fc != nil && u.Period.Current {
+				fmt.Fprintf(a.stdout, "\nFree credit, once per person:\n  %s\n", freeCreditText(fc))
+				fmt.Fprintf(a.stdout, "  vCPU $%.2f, memory $%.2f, storage $%.2f, egress $%.2f, in this and your other workspaces\n",
+					fc.VCPUUSD, fc.MemoryUSD, fc.StorageUSD, fc.EgressUSD)
+				if fc.Exhausted {
+					fmt.Fprintln(a.stdout, "  Used up: new sandboxes and resumes are refused until you choose a paid plan; running ones keep running.")
+				} else {
+					fmt.Fprintln(a.stdout, "  It never expires. When it is used up, new sandboxes and resumes are refused until you choose a paid plan; running ones keep running.")
+				}
 			}
 			if in := u.Included; in != nil {
 				free := u.Tenant.PlanID == freePlanID
@@ -312,25 +327,69 @@ or keys with billing:read. --json prints the gateway's whole document, with snak
 					fmt.Fprintf(a.stdout, "  Over the included usage: $%.4f, billed on the next invoice.\n", in.OverageUSD)
 				}
 			}
-			rows := u.Sandboxes
+			// Template builds are rows of their own kind: listed apart, by the
+			// template they built, and never counted as sandboxes.
+			// So are named snapshots' storage.
+			var rows, builds, snaps []api.UsageSandbox
+			for _, s := range u.Sandboxes {
+				switch s.Kind {
+				case api.KindTemplateBuild:
+					builds = append(builds, s)
+				case api.KindNamedSnapshot:
+					snaps = append(snaps, s)
+				default:
+					rows = append(rows, s)
+				}
+			}
 			switch {
-			case sandbox != "" && len(rows) == 0:
+			case sandbox != "" && len(rows)+len(builds)+len(snaps) == 0:
 				fmt.Fprintf(a.stdout, "\nSandbox %s has no usage in %s.\n", sandbox, u.Period.Key)
 				return nil
+			case sandbox != "" && len(rows) == 0 && len(snaps) > 0:
+				fmt.Fprintf(a.stdout, "\nSnapshot %s:\n", sandbox)
+			case sandbox != "" && len(rows) == 0:
+				fmt.Fprintf(a.stdout, "\nTemplate build %s:\n", sandbox)
 			case sandbox != "":
 				fmt.Fprintf(a.stdout, "\nSandbox %s:\n", sandbox)
 			case top > 0 && len(rows) > 0:
 				rows = rows[:min(top, len(rows))]
 				fmt.Fprintf(a.stdout, "\nTop sandboxes (%d of %d):\n", len(rows), u.SandboxCount)
-			default:
-				return nil
 			}
-			tw = tabwriter.NewWriter(a.stdout, 0, 0, 2, ' ', 0)
-			fmt.Fprintln(tw, "SANDBOX ID\tTEMPLATE\tSTATE\tRUNNING HOURS\tAMOUNT")
-			for _, s := range rows {
-				fmt.Fprintf(tw, "%s\t%s\t%s\t%.2f\t$%.4f\n", s.SandboxID, s.Template, s.State, s.RunningHours, s.AmountUSD)
+			if len(rows) > 0 && (sandbox != "" || top > 0) {
+				tw = tabwriter.NewWriter(a.stdout, 0, 0, 2, ' ', 0)
+				fmt.Fprintln(tw, "SANDBOX ID\tTEMPLATE\tSTATE\tRUNNING HOURS\tAMOUNT")
+				for _, s := range rows {
+					fmt.Fprintf(tw, "%s\t%s\t%s\t%.2f\t$%.4f\n", s.SandboxID, s.Template, s.State, s.RunningHours, s.AmountUSD)
+				}
+				_ = tw.Flush()
 			}
-			_ = tw.Flush()
+			if tb := u.TemplateBuilds; sandbox == "" && tb != nil && tb.Builds > 0 {
+				fmt.Fprintf(a.stdout, "\nTemplate builds: %d, %.2f hours, $%.4f (billed as sandbox time at the builder's size)\n",
+					tb.Builds, tb.RunningHours, tb.AmountUSD)
+			}
+			if len(builds) > 0 && (sandbox != "" || top > 0) {
+				if sandbox == "" {
+					builds = builds[:min(top, len(builds))]
+				}
+				tw = tabwriter.NewWriter(a.stdout, 0, 0, 2, ' ', 0)
+				fmt.Fprintln(tw, "TEMPLATE\tBUILD\tRUNNING HOURS\tAMOUNT")
+				for _, s := range builds {
+					fmt.Fprintf(tw, "%s\t%s\t%.2f\t$%.4f\n", s.Template, strings.TrimPrefix(s.SandboxID, "build-"), s.RunningHours, s.AmountUSD)
+				}
+				_ = tw.Flush()
+			}
+			if len(snaps) > 0 && (sandbox != "" || top > 0) {
+				if sandbox == "" {
+					snaps = snaps[:min(top, len(snaps))]
+					fmt.Fprintln(a.stdout, "\nSnapshots (storage, billed like a paused sandbox's):")
+				}
+				tw = tabwriter.NewWriter(a.stdout, 0, 0, 2, ' ', 0)
+				fmt.Fprintln(tw, "SNAPSHOT ID\tTEMPLATE\tGIB-HOURS\tAMOUNT")
+				for _, s := range snaps {
+					fmt.Fprintf(tw, "%s\t%s\t%.2f\t$%.4f\n", s.SandboxID, s.Template, s.SnapshotGiBHours, s.AmountUSD)
+				}
+				_ = tw.Flush()
+			}
 			return nil
 		},
 	}
@@ -341,10 +400,21 @@ or keys with billing:read. --json prints the gateway's whole document, with snak
 	return c
 }
 
-// freePlanID is the Free plan's id (gateway plans.json). Its included
-// vCPU-hours and egress are once per person, in total, not a month's
-// (included_lifetime, decided 2026-11-21).
+// freePlanID is the Free plan's id (gateway plans.json). Where its one-time
+// credit is not on (Usage.FreeCredit), its included vCPU-hours and egress are
+// once per person, in total, not a month's (included_lifetime).
 const freePlanID = "free"
+
+// freeCreditText is "$0.14 of $15.00 used, $14.86 left, about 247 hours of a
+// Small sandbox (1 vCPU, 2 GiB)". The hours are the gateway's, from the rate
+// card; none when it sent no price.
+func freeCreditText(fc *api.FreeCredit) string {
+	s := fmt.Sprintf("$%.2f of $%.2f used, $%.2f left", fc.SpentUSD, fc.CreditUSD, math.Floor(fc.RemainingUSD*100+1e-9)/100)
+	if fc.HourUSD > 0 && fc.HoursLeft > 0 {
+		s += ", about " + hours(fc.HoursLeft) + " hours of a Small sandbox (1 vCPU, 2 GiB)"
+	}
+	return s
+}
 
 // freeNote says what Free includes and what happens when it is used up. GET
 // /v1/usage carries only the month, so what is left in total is on the

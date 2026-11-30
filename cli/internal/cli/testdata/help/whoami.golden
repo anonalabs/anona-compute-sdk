@@ -1,6 +1,6 @@
 Show the account behind the current credentials. For a browser login this
 asks the dashboard (user, organization, role); for an API key it checks the
-key against the gateway.
+key against the API.
 
 Usage:
   anona-compute whoami [flags]

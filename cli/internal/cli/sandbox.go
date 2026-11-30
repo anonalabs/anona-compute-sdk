@@ -164,11 +164,16 @@ type createOpts struct {
 	networkFile string
 	allowOut    []string
 	vaultInject []string
+
+	// fromSnapshot starts the sandbox from a named snapshot (its id or name)
+	// instead of a template.
+	fromSnapshot string
 }
 
 func (o *createOpts) register(c *cobra.Command) {
 	f := c.Flags()
 	f.StringVarP(&o.template, "template", "t", "", "template ID or alias (default: profile default_template, else \"base\")")
+	f.StringVar(&o.fromSnapshot, "from-snapshot", "", "start from a named snapshot (its ID or name) instead of a template: its memory, disk, size and network policy")
 	f.StringVar(&o.size, "size", "", "sandbox size: small (1 vCPU, 2 GiB, 10 GiB disk), medium (2, 4 GiB, 20 GiB), large (4, 8 GiB, 40 GiB) or xl (8, 16 GiB, 80 GiB); default: the template's own size (on Free, the smallest size the template allows)")
 	f.StringVar(&o.timeout, "timeout", "300s", "sandbox lifetime before it is deleted or paused (e.g. 300s, 1h), or \"never\" for no time limit")
 	f.StringArrayVarP(&o.envs, "env", "e", nil, "environment variable KEY=VALUE for the sandbox (repeatable)")
@@ -186,6 +191,19 @@ func (o *createOpts) register(c *cobra.Command) {
 
 func (o *createOpts) request(defaultTemplate string) (api.NewSandboxV2, error) {
 	req := api.NewSandboxV2{TemplateID: o.template}
+	if o.fromSnapshot != "" {
+		// A snapshot restores at its own size and under the network policy
+		// of the sandbox it was taken of; the gateway refuses either set here.
+		switch {
+		case o.template != "":
+			return req, usageErr("--from-snapshot and --template: give one")
+		case o.size != "":
+			return req, usageErr("--size cannot be used with --from-snapshot: a snapshot restores at the size it was taken at")
+		case o.noInternet || len(o.allowOut) > 0 || len(o.vaultInject) > 0 || o.networkFile != "":
+			return req, usageErr("network flags cannot be used with --from-snapshot: the sandbox runs under the network policy of the sandbox the snapshot was taken of")
+		}
+		req.TemplateID = o.fromSnapshot
+	}
 	if req.TemplateID == "" {
 		req.TemplateID = defaultTemplate
 	}
@@ -668,10 +686,8 @@ func newKillCmd(a *app) *cobra.Command {
 			}
 			var firstErr error
 			for _, id := range ids {
-				// The API answers 204 to a DELETE of a sandbox this team
-				// already deleted, so that a retried delete succeeds; read it
-				// first so that deleting a gone sandbox says not found (exit
-				// 4), as it does for an ID that never existed.
+				// Read it first so that deleting a gone sandbox says not
+				// found (exit 4) without sending a DELETE.
 				_, err := cl.GetSandbox(a.ctx, id)
 				if err == nil {
 					err = cl.KillSandbox(a.ctx, id)

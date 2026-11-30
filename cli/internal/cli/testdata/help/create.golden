@@ -38,6 +38,7 @@ Flags:
       --create-timeout duration    give up on one create after this long, waits for capacity included (default 15m0s)
   -e, --env stringArray            environment variable KEY=VALUE for the sandbox (repeatable)
       --fail-fast                  with --count, stop at the first failure
+      --from-snapshot string       start from a named snapshot (its ID or name) instead of a template: its memory, disk, size and network policy
   -h, --help                       help for create
       --idle-pause string          pause the sandbox after this long with nothing using it (e.g. 15m, 1h, 2d, up to 7d); "off" disables it. A duration also makes the timeout pause the sandbox instead of deleting it, as --auto-pause does
       --metadata stringArray       metadata KEY=VALUE (repeatable)

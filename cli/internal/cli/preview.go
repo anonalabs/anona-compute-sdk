@@ -22,7 +22,7 @@ that port's host. Other ports and envd stay private.
   anona-compute preview <id> 3000
   anona-compute preview <id> 3000 --ttl 15m
   anona-compute preview <id> --revoke          end every link (and live-view token) of the sandbox
-  anona-compute preview <id> 3000 --public     serve the port to anyone, no link needed
+  anona-compute preview <id> 3000 --public     serve the port to anyone, no link needed (paid plans)
   anona-compute preview <id> 3000 --private    back to links only`,
 		Args: func(cmd *cobra.Command, args []string) error {
 			if len(args) < 1 || len(args) > 2 || (len(args) == 1 && !revoke) {
@@ -92,7 +92,7 @@ that port's host. Other ports and envd stay private.
 	}
 	c.Flags().DurationVar(&ttl, "ttl", 0, "link lifetime, 1m to 24h (default 1h)")
 	c.Flags().BoolVar(&revoke, "revoke", false, "revoke every preview link and live-view token of the sandbox")
-	c.Flags().BoolVar(&public, "public", false, "make the port public instead of printing a link")
+	c.Flags().BoolVar(&public, "public", false, "make the port public (paid plans; Free keeps ports private) instead of printing a link")
 	c.Flags().BoolVar(&private, "private", false, "make the port private again")
 	return c
 }

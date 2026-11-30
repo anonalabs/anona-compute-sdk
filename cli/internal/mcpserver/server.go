@@ -64,7 +64,7 @@ type server struct {
 // New builds the MCP server.
 func New(cfg Config) *mcp.Server {
 	s := &server{cfg: cfg, procs: procs{m: map[string]*proc{}}}
-	instructions := `Anona Compute runs E2B-compatible microVM sandboxes. Create a sandbox (create_sandbox), run commands in it (run_command, start_process + read_process_output), move files (write_file, read_file, list_files) and kill it when done (kill_sandbox): sandboxes cost money while they run. Sandbox IDs come from create_sandbox or list_sandboxes. Every call uses the signed-in Anona account and is checked by the Anona gateway.`
+	instructions := `Anona Compute runs E2B-compatible microVM sandboxes. Create a sandbox (create_sandbox), run commands in it (run_command, start_process + read_process_output), move files (write_file, read_file, list_files) and kill it when done (kill_sandbox): sandboxes cost money while they run. Sandbox IDs come from create_sandbox or list_sandboxes. Every call uses the signed-in Anona account and is checked by the Anona Compute API.`
 	if cfg.ReadOnly {
 		instructions += " This session is read-only (viewer role or --read-only): only listing and inspecting sandboxes is available."
 	}
@@ -173,7 +173,7 @@ func (s *server) register(srv *mcp.Server) {
 	}, s.getLogs)
 	addTool(srv, &mcp.Tool{
 		Name: "get_sandbox_metrics",
-		Description: "Read a running sandbox's CPU, memory and disk use, measured inside the sandbox by its own envd: the latest sample plus the samples the gateway has kept. " +
+		Description: "Read a running sandbox's CPU, memory and disk use, measured inside the sandbox by its own envd: the latest sample plus the samples Anona Compute has kept. " +
 			"Use it to see whether a sandbox is out of memory or disk before blaming the program.",
 		Annotations: annotate(readOnly, "Sandbox metrics"),
 	}, s.getMetrics)
@@ -600,7 +600,7 @@ type metricsOut struct {
 	MemTotal   int64   `json:"mem_total_bytes"`
 	DiskUsed   int64   `json:"disk_used_bytes"`
 	DiskTotal  int64   `json:"disk_total_bytes"`
-	Samples    int     `json:"samples" jsonschema:"how many samples the gateway has kept for this sandbox"`
+	Samples    int     `json:"samples" jsonschema:"how many samples Anona Compute has kept for this sandbox"`
 }
 
 type usageIn struct {

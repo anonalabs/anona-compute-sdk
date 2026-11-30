@@ -47,12 +47,38 @@ type Usage struct {
 	} `json:"totals"`
 	// Included is the month against what the plan includes (from the
 	// allocated rate card); nil before it.
-	Included     *UsageIncluded `json:"included"`
-	Sandboxes    []UsageSandbox `json:"sandboxes"`
-	SandboxCount int            `json:"sandboxCount"`
-	NextCursor   string         `json:"nextCursor"`
+	Included *UsageIncluded `json:"included"`
+	// FreeCredit is Free's one-time credit; nil on a paid plan, and from a
+	// gateway that predates it. A team on it has no Included.
+	FreeCredit *FreeCredit    `json:"freeCredit"`
+	Sandboxes  []UsageSandbox `json:"sandboxes"`
+	// SandboxCount counts sandboxes, not template builds.
+	SandboxCount int    `json:"sandboxCount"`
+	NextCursor   string `json:"nextCursor"`
+	// TemplateBuilds sums the period's template builds, billed as sandbox
+	// time at the builder's size; nil from a metering service that predates
+	// it. Each build is also a row of Sandboxes, with Kind KindTemplateBuild.
+	TemplateBuilds *UsageTemplateBuilds `json:"templateBuilds"`
 
 	Raw json.RawMessage `json:"-"`
+}
+
+// FreeCredit is the Free plan's one-time credit per person, in GET /v1/usage
+// and GET /v1/billing: everything used while on Free, through the last rated
+// hour, at the rate card.
+type FreeCredit struct {
+	CreditUSD    float64 `json:"creditUsd"`
+	SpentUSD     float64 `json:"spentUsd"`
+	RemainingUSD float64 `json:"remainingUsd"` // never below zero
+	Exhausted    bool    `json:"exhausted"`
+	VCPUUSD      float64 `json:"vcpuUsd"`
+	MemoryUSD    float64 `json:"memoryUsd"`
+	StorageUSD   float64 `json:"storageUsd"`
+	EgressUSD    float64 `json:"egressUsd"`
+	// HourUSD is an hour of the Small size (1 vCPU, 2 GiB) and HoursLeft about
+	// how many the rest buys; 0 when the plan has no such price.
+	HourUSD   float64 `json:"hourUsd"`
+	HoursLeft float64 `json:"hoursLeft"`
 }
 
 // UsageIncluded is GET /v1/usage's included block.
@@ -76,11 +102,35 @@ type UsageIncludedLine struct {
 
 // UsageSandbox is the part of one row of GET /v1/usage's sandboxes the CLI shows as text.
 type UsageSandbox struct {
-	SandboxID    string  `json:"sandboxId"`
+	SandboxID string `json:"sandboxId"`
+	// Kind is "sandbox", or KindTemplateBuild for a template build's row
+	// (SandboxID build-<id>, Template the template it built). Empty from an
+	// older metering service, which means a sandbox.
+	Kind         string  `json:"kind"`
 	Template     string  `json:"template"`
 	State        string  `json:"state"`
 	RunningHours float64 `json:"runningHours"`
 	AmountUSD    float64 `json:"amountUsd"`
+	// SnapshotGiBHours is the row's snapshot storage (a named snapshot's
+	// whole usage).
+	SnapshotGiBHours float64 `json:"snapshotGibHours"`
+}
+
+// KindTemplateBuild is UsageSandbox.Kind for a template build.
+const KindTemplateBuild = "template_build"
+
+// KindNamedSnapshot is UsageSandbox.Kind for a named snapshot's storage
+// (SandboxID the snapshot's id, Template the template it was taken of).
+const KindNamedSnapshot = "named_snapshot"
+
+// UsageTemplateBuilds is GET /v1/usage's templateBuilds summary.
+type UsageTemplateBuilds struct {
+	Builds             int     `json:"builds"`
+	RunningHours       float64 `json:"runningHours"`
+	AllocatedVCPUHours float64 `json:"allocatedVcpuHours"`
+	AllocatedGiBHours  float64 `json:"allocatedGibHours"`
+	EgressGiB          float64 `json:"egressGib"`
+	AmountUSD          float64 `json:"amountUsd"`
 }
 
 // MaxUsageLimit is the most sandboxes GET /v1/usage returns per page (its limit parameter).
@@ -173,7 +223,8 @@ type Billing struct {
 		CappedTotalCents int64     `json:"cappedTotalCents"`
 		UpdatedAt        time.Time `json:"updatedAt"`
 	} `json:"invoices"`
-	AsOf time.Time `json:"asOf"`
+	FreeCredit *FreeCredit `json:"freeCredit"`
+	AsOf       time.Time   `json:"asOf"`
 
 	Raw json.RawMessage `json:"-"`
 }

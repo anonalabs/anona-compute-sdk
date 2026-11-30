@@ -1,19 +1,19 @@
-Show the organization's usage and cost for a billing period (GET /v1/usage on the gateway):
+Show the organization's usage and cost for a billing period (GET /v1/usage):
 meters, totals with the part not yet rated, a projection for the current month, and the
 most expensive sandboxes.
 
 A month on a paid plan is shown against the vCPU-hours and egress it includes each month.
 On Free what is included is once per person, in total, not a month's: the month's use is
-shown, with what is left where the gateway reports it; the dashboard always shows what is left.
+shown, with what is left where the API reports it; the dashboard always shows what is left.
 
 --top N lists the N most expensive sandboxes, reading as many pages of up to 1000 as it
 takes; --sandbox ID shows one sandbox's row instead. With --json, --top N puts that many
-rows in the document's sandboxes (without --top it holds the gateway's default page of 50),
+rows in the document's sandboxes (without --top it holds the API's default page of 50),
 and next_cursor is set when more remain.
 
 Browser logins of any role may read usage; API keys need the usage:read scope.
 --billing prints the plan, rates and invoices instead (GET /v1/billing): owners and admins,
-or keys with billing:read. --json prints the gateway's whole document, with snake_case keys.
+or keys with billing:read. --json prints the API's whole document, with snake_case keys.
 
 Usage:
   anona-compute usage [flags]

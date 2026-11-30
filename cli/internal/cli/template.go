@@ -154,7 +154,7 @@ and template storage counts both, which is why it is more than the SIZE
 column adds up to. Built-in templates never count.
 
 --all also lists the built-in templates every team can launch (base, python,
-node, desktop, ...), from the gateway's template catalog, with a SOURCE
+node, desktop, ...), from the template catalog, with a SOURCE
 column (built-in or custom). Built-in templates are listed when the platform
 has them registered and ready; when the list cannot be confirmed, STATUS says
 "unverified".`,
@@ -287,7 +287,7 @@ func (a *app) listAllTemplates(cl *api.Client) error {
 		return nil
 	}
 	if cat == nil {
-		a.logf("anona-compute: this gateway has no template catalog (GET /v1/template-catalog), so built-in templates cannot be listed\n")
+		a.logf("anona-compute: this server has no template catalog (GET /v1/template-catalog), so built-in templates cannot be listed\n")
 	} else if cat.Engine != nil && !cat.Engine.Verified {
 		a.logf("anona-compute: the engine is %s, so this list is not yet confirmed against it; it starts when a sandbox is created\n", cat.Engine.State)
 	}
@@ -366,7 +366,7 @@ func newTemplateInfoCmd(a *app) *cobra.Command {
 				fmt.Fprintf(tw, "Image\t%s\n", formatBytes(v.ImageBytes))
 			}
 			if v.StorageBytes > 0 {
-				fmt.Fprintf(tw, "Storage\t%s (current build; your team's storage total also counts the previous build, kept for rollback)\n",
+				fmt.Fprintf(tw, "Storage\t%s (current build; your team's storage total also counts the previous build, kept for rollback, and each extra sandbox size the template has been started at)\n",
 					formatBytes(v.StorageBytes))
 			}
 			fmt.Fprintf(tw, "envd\t%s\n", v.EnvdVersion)
@@ -494,7 +494,7 @@ func (a *app) followBuild(cl *api.Client, templateID, buildID string, logsToStdo
 	if last.Status == "error" {
 		reason := last.Error
 		if reason == "" {
-			reason = "the gateway gave no reason; see `anona-compute template logs`"
+			reason = "no reason was given; see `anona-compute template logs`"
 		}
 		return &exitError{code: ExitError, err: fmt.Errorf("build %s failed: %s", buildID, reason)}
 	}
@@ -510,7 +510,7 @@ func newTemplateBuildCmd(a *app) *cobra.Command {
 		Use:   "build [CONTEXT_DIR]",
 		Short: "Build a template from a Dockerfile",
 		Long: `Builds a template from a Dockerfile and a build context (default: the
-current directory), streaming the build log. The gateway builds it with
+current directory), streaming the build log. Anona Compute builds it with
 BuildKit in an isolated builder, adds the Anona runtime (envd), pushes it and
 registers it; sandboxes then start from it by name:
 

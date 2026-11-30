@@ -323,8 +323,8 @@ func newRoot(a *app) *cobra.Command {
 
 Configuration comes from flags, then the environment (the API key from
 ANONA_COMPUTE_API_KEY, then ANONA_API_KEY when it holds an ac_ or e2b_ key,
-then E2B_API_KEY; ANONA_COMPUTE_DOMAIN or E2B_DOMAIN, ANONA_COMPUTE_API_URL or
-E2B_API_URL), then the profile in $XDG_CONFIG_HOME/anona-compute/config.toml.
+then E2B_API_KEY; ANONA_COMPUTE_DOMAIN, ANONA_DOMAIN or E2B_DOMAIN,
+ANONA_COMPUTE_API_URL or E2B_API_URL), then the profile in $XDG_CONFIG_HOME/anona-compute/config.toml.
 anona-compute doctor checks the whole chain.
 
 JSON output:
@@ -407,6 +407,7 @@ JSON output:
 		newViewCmd(a),
 		newDesktopCmd(a),
 		newTemplateCmd(a),
+		newSnapshotCmd(a),
 		newVaultCmd(a),
 		newRunnersCmd(a),
 		newUsageCmd(a),

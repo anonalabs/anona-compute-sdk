@@ -1,5 +1,5 @@
 Sign out of the selected profile. A browser login's session is deleted on
-the dashboard first (gateway tokens already issued from it stop working
+the dashboard first (API tokens already issued from it stop working
 within seconds), then removed from the keychain or
 credentials file. An API key saved with --with-api-key is removed from the
 profile (revoke the key itself in the dashboard).
