@@ -2,8 +2,8 @@ anona-compute manages Anona Compute sandboxes through the E2B-compatible API.
 
 Configuration comes from flags, then the environment (the API key from
 ANONA_COMPUTE_API_KEY, then ANONA_API_KEY when it holds an ac_ or e2b_ key,
-then E2B_API_KEY; ANONA_COMPUTE_DOMAIN or E2B_DOMAIN, ANONA_COMPUTE_API_URL or
-E2B_API_URL), then the profile in $XDG_CONFIG_HOME/anona-compute/config.toml.
+then E2B_API_KEY; ANONA_COMPUTE_DOMAIN, ANONA_DOMAIN or E2B_DOMAIN,
+ANONA_COMPUTE_API_URL or E2B_API_URL), then the profile in $XDG_CONFIG_HOME/anona-compute/config.toml.
 anona-compute doctor checks the whole chain.
 
 JSON output:
@@ -64,6 +64,7 @@ Available Commands:
   run         Create a sandbox, run one command, then delete the sandbox
   sandbox     Sandbox commands (same as the top-level create, list, info, ...)
   scp         Copy files to or from a sandbox over SSH
+  snapshot    Take, list and delete named snapshots of sandboxes
   ssh         SSH into a sandbox
   template    Build and manage templates
   timeout     Set how long a sandbox lives from now

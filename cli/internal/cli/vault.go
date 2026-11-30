@@ -104,7 +104,7 @@ listed under "revoked" until it is reconnected.`,
 				return nil
 			}
 			if !l.Enabled {
-				fmt.Fprintln(a.stderr, "anona-compute: the credential vault is not configured on this gateway; secrets cannot be stored")
+				fmt.Fprintln(a.stderr, "anona-compute: the credential vault is not configured on this server; secrets cannot be stored")
 			}
 			if len(l.Secrets) == 0 {
 				fmt.Fprintln(a.stdout, "no secrets")

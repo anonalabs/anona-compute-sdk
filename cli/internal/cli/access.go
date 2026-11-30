@@ -190,7 +190,7 @@ func newSSHCmd(a *app) *cobra.Command {
 		Use:   "ssh SANDBOX_ID [-- SSH_ARGS...]",
 		Short: "SSH into a sandbox",
 		Long: `Open an OpenSSH session to a sandbox. anona-compute makes an ephemeral Ed25519 key
-under $XDG_RUNTIME_DIR/anona-compute/ssh/<id>, has the gateway sign it (a 10-minute
+under $XDG_RUNTIME_DIR/anona-compute/ssh/<id>, has Anona Compute sign it (a 10-minute
 certificate for the sandbox user), and runs the system ssh with
 ProxyCommand "anona-compute ssh --proxy %n", which carries the connection over the
 stream relay. Arguments after -- go to ssh (a remote command, -L, -R, ...).

@@ -113,6 +113,48 @@ func TestUsageFreeIsOncePerTeam(t *testing.T) {
 	}
 }
 
+// Free's one-time credit (decided 2026-11-24): what is used and left of it in
+// dollars and hours, by meter, and no monthly block; a closed month does not
+// show a balance that is now's.
+func TestUsageFreeCredit(t *testing.T) {
+	e := newEnv(t)
+	credit := map[string]any{"creditUsd": 15, "spentUsd": 7.2685, "remainingUsd": 7.7315, "exhausted": false,
+		"vcpuUsd": 4, "memoryUsd": 2, "storageUsd": 0.0685, "egressUsd": 1.2, "hourUsd": 0.06, "hoursLeft": 128.8}
+	e.srv.Configure(func(s *fakee2b.Server) {
+		s.CurrentPeriod, s.UsagePlanID, s.UsageFreeCredit = "2026-12", "free", credit
+	})
+	r := e.must("usage")
+	for _, want := range []string{
+		"Free credit, once per person:",
+		"$7.27 of $15.00 used, $7.73 left, about 128 hours of a Small sandbox (1 vCPU, 2 GiB)",
+		"vCPU $4.00, memory $2.00, storage $0.07, egress $1.20, in this and your other workspaces",
+		"It never expires. When it is used up, new sandboxes and resumes are refused until you choose a paid plan; running ones keep running.",
+		"Charged to the free credit  $1.3510", "Due     $0.0000",
+	} {
+		if !strings.Contains(r.stdout, want) {
+			t.Fatalf("usage output misses %q:\n%s", want, r.stdout)
+		}
+	}
+	for _, bad := range []string{"On Free this month", "month ends", "vCPU-hours (memory counts", "data is kept"} {
+		if strings.Contains(r.stdout, bad) {
+			t.Fatalf("usage on Free's credit says %q:\n%s", bad, r.stdout)
+		}
+	}
+	if b := e.must("usage", "--billing"); !strings.Contains(b.stdout, "Free credit     $7.27 of $15.00 used, $7.73 left") {
+		t.Fatalf("usage --billing:\n%s", b.stdout)
+	}
+	if r := e.must("usage", "--period", "2026-11"); strings.Contains(r.stdout, "once per person") {
+		t.Fatalf("a closed month shows the balance:\n%s", r.stdout)
+	}
+	e.srv.Configure(func(s *fakee2b.Server) {
+		credit["spentUsd"], credit["remainingUsd"], credit["hoursLeft"], credit["exhausted"] = 15.4, 0, 0, true
+	})
+	if r := e.must("usage"); !strings.Contains(r.stdout, "$15.40 of $15.00 used, $0.00 left\n") ||
+		!strings.Contains(r.stdout, "Used up: new sandboxes and resumes are refused until you choose a paid plan; running ones keep running.") {
+		t.Fatalf("used up:\n%s", r.stdout)
+	}
+}
+
 // Credit codes and sign-up credit have ended: a plan with no monthly credit
 // prints no "Monthly credit $0.00" line.
 func TestBillingOmitsZeroCredit(t *testing.T) {

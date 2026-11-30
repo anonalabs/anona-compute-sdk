@@ -77,7 +77,7 @@ func (c *Client) ExchangeToken(ctx context.Context, session, org string) (*Excha
 		return nil, err
 	}
 	if out.Token == "" {
-		return nil, errors.New("the dashboard returned no gateway token")
+		return nil, errors.New("the dashboard returned no access token")
 	}
 	return &out, nil
 }

@@ -42,7 +42,7 @@ instead. Only loopback addresses are allowed, and every request must carry
 Authorization: Bearer <token>, where the token is ANONA_COMPUTE_MCP_TOKEN or a random
 one printed on stderr at start.
 
-Every tool call goes through the gateway with your credential, so it can do
+Every tool call goes through the API with your credential, so it can do
 exactly what you can. A viewer (or --read-only) gets the read-only tools only.`,
 		Args: noArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {

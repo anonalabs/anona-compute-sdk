@@ -103,6 +103,33 @@ func TestReadOnlyToolSet(t *testing.T) {
 	}
 }
 
+// An agent on the MCP server has no way to name a secret or write a network
+// rule: no tool is about either, and a create takes none. Its sandboxes run
+// under the team's rules.
+func TestNoToolTouchesSecretsOrRules(t *testing.T) {
+	cs, _ := connect(t, false)
+	res, err := cs.ListTools(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tl := range res.Tools {
+		for _, w := range []string{"vault", "secret", "network", "binding"} {
+			if strings.Contains(tl.Name, w) {
+				t.Errorf("tool %s", tl.Name)
+			}
+		}
+		schema, err := json.Marshal(tl.InputSchema)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, w := range []string{`"network"`, `"rules"`, `"secrets"`, `"vault"`, `"allow_out"`} {
+			if strings.Contains(string(schema), w) {
+				t.Errorf("tool %s takes %s: %s", tl.Name, w, schema)
+			}
+		}
+	}
+}
+
 // The three runners tools are registered only with Config.Runners (ANONA_ENABLE_RUNNERS=1 in the CLI),
 // in a read-only session as well as a full one.
 func TestRunnersToolsOnlyWhenEnabled(t *testing.T) {
@@ -232,11 +259,8 @@ func TestCreateRunKill(t *testing.T) {
 	if _, res := call(t, cs, "kill_sandbox", map[string]any{"sandbox_id": id}); res.IsError {
 		t.Fatalf("kill: %v", res.Content)
 	}
-	// fakee2b's simulated gateway still 404s a second kill; the real gateway
-	// no longer does (bug #8, lifecycle.go's kill is now idempotent). This
-	// assertion is against the fake only and does not describe production
-	// kill_sandbox behavior - bringing the fake in line is out of that
-	// task's scope.
+	// A second kill is 404, from the fake and from the gateway alike (E2B's
+	// answer for a sandbox that is already gone).
 	_, res = call(t, cs, "kill_sandbox", map[string]any{"sandbox_id": id})
 	if !res.IsError || !strings.Contains(res.Content[0].(*mcp.TextContent).Text, "404") {
 		t.Fatalf("second kill: %v", res.Content)

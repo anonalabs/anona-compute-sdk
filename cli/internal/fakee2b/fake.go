@@ -133,10 +133,15 @@ type Server struct {
 	Bearers func(token string) bool
 	// UsageSandboxes is how many sandboxes GET /v1/usage has in the period (default 1), paged by limit and cursor.
 	UsageSandboxes int
+	// UsageBuilds is how many template builds GET /v1/usage lists after the
+	// sandboxes, as rows of kind template_build with a templateBuilds summary.
+	UsageBuilds int
 	// UsageAtLimit is the included block's atLimit on a rate-card month (default "bill").
 	UsageAtLimit string
 	// UsagePlanID is GET /v1/usage's tenant.planId (default "plan_a"; "free" for Free).
 	UsagePlanID string
+	// UsageFreeCredit is the freeCredit block of GET /v1/usage and /v1/billing (nil: none).
+	UsageFreeCredit map[string]any
 	// BillingMonthlyCreditUSD replaces GET /v1/billing's limits.monthlyCreditUsd (default 5).
 	BillingMonthlyCreditUSD *float64
 	// Credit is GET /v1/credit's answer; nil: the route is not there, as on
@@ -147,15 +152,18 @@ type Server struct {
 
 	mu        sync.Mutex
 	sandboxes map[string]*Sandbox
-	order     []string
-	requests  []Request
-	nextID    int
-	procs     map[uint32]*exec.Cmd
-	procCalls map[uint32]StartCall
-	stdins    map[uint32]io.WriteCloser
-	starts    []StartCall
-	signals   []string
-	faults    []*Fault
+	// snapshots are the named snapshots (snapshots.go).
+	snapshots    map[string]*fakeSnapshot
+	nextSnapshot int
+	order        []string
+	requests     []Request
+	nextID       int
+	procs        map[uint32]*exec.Cmd
+	procCalls    map[uint32]StartCall
+	stdins       map[uint32]io.WriteCloser
+	starts       []StartCall
+	signals      []string
+	faults       []*Fault
 	// Templates is what GET /v2/templates returns (E2B Template objects).
 	Templates []map[string]any
 	// Platform is the platform part of GET /v1/template-catalog (names).
@@ -254,6 +262,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v2/sandboxes/{sandboxID}/connect", s.auth(s.connect))
 	mux.HandleFunc("POST /sandboxes/{sandboxID}/timeout", s.auth(s.timeout))
 	mux.HandleFunc("POST /sandboxes/{sandboxID}/fork", s.auth(s.fork))
+	s.registerSnapshots(mux)
 	mux.HandleFunc("GET /v2/sandboxes/{sandboxID}/logs", s.auth(s.logs))
 	mux.HandleFunc("GET /sandboxes/{sandboxID}/metrics", s.auth(s.metrics))
 	mux.HandleFunc("GET /v2/templates", s.auth(func(w http.ResponseWriter, _ *http.Request, _ []byte) {
@@ -677,7 +686,7 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request, body []byte) {
 		timeout = *req.Timeout
 	}
 	s.mu.Lock()
-	sb := s.newSandboxLocked(*req.TemplateID, timeout, req.Metadata, req.EnvVars)
+	sb := s.newSandboxLocked(s.snapshotTemplateLocked(*req.TemplateID), timeout, req.Metadata, req.EnvVars)
 	sb.LastTimeout = timeout
 	if timeout == -1 {
 		sb.EndAt = time.Date(9999, 12, 31, 23, 59, 59, 0, time.UTC)

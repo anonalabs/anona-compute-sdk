@@ -1,5 +1,5 @@
 Builds a template from a Dockerfile and a build context (default: the
-current directory), streaming the build log. The gateway builds it with
+current directory), streaming the build log. Anona Compute builds it with
 BuildKit in an isolated builder, adds the Anona runtime (envd), pushes it and
 registers it; sandboxes then start from it by name:
 

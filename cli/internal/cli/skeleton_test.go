@@ -162,7 +162,7 @@ func TestLoginWithKeyVerifies(t *testing.T) {
 	e.extra["ANONA_COMPUTE_API_KEY"] = ""
 	wrong := "e2b_" + strings.Repeat("ab", 20)
 	r := e.runIn(wrong+"\n", "login", "--with-api-key")
-	if r.code != 3 || !strings.Contains(r.stderr, "Saved API key") || !strings.Contains(r.stderr, "the gateway rejected it (401)") {
+	if r.code != 3 || !strings.Contains(r.stderr, "Saved API key") || !strings.Contains(r.stderr, "the API rejected it (401)") {
 		t.Fatalf("rejected key: exit %d %q", r.code, r.stderr)
 	}
 	// It was saved all the same.

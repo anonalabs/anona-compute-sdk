@@ -24,6 +24,7 @@ Flags:
       --cmd-timeout duration       stop waiting for the command after this long (0 = no limit)
   -w, --cwd string                 working directory
   -e, --env stringArray            environment variable KEY=VALUE for the sandbox (repeatable)
+      --from-snapshot string       start from a named snapshot (its ID or name) instead of a template: its memory, disk, size and network policy
   -h, --help                       help for run
       --idle-pause string          pause the sandbox after this long with nothing using it (e.g. 15m, 1h, 2d, up to 7d); "off" disables it. A duration also makes the timeout pause the sandbox instead of deleting it, as --auto-pause does
       --keep                       do not delete the sandbox after the command

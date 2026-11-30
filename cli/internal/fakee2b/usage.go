@@ -27,6 +27,7 @@ func (s *Server) usage(w http.ResponseWriter, r *http.Request, _ []byte) {
 	}
 	s.mu.Lock()
 	n := max(s.UsageSandboxes, 1)
+	nb := s.UsageBuilds
 	atLimit := s.UsageAtLimit
 	planID := s.UsagePlanID
 	s.mu.Unlock()
@@ -39,8 +40,13 @@ func (s *Server) usage(w http.ResponseWriter, r *http.Request, _ []byte) {
 	all := make([]map[string]any, n)
 	for i := range all {
 		all[i] = map[string]any{"sandboxId": fmt.Sprintf("sbx-%d", i), "template": "base", "state": "killed", "vcpu": 2,
-			"runningHours": 48 - float64(i)/100, "amountUsd": 1.2 - float64(i)/10000}
+			"runningHours": 48 - float64(i)/100, "amountUsd": 1.2 - float64(i)/10000, "kind": "sandbox"}
 	}
+	for i := range nb {
+		all = append(all, map[string]any{"sandboxId": fmt.Sprintf("build-0000000%d-0000-0000-0000-000000000000", i), "kind": "template_build",
+			"template": "my-image", "state": "build", "vcpu": 4, "runningHours": 0.25, "amountUsd": 0.06})
+	}
+	total := len(all)
 	q := r.URL.Query()
 	limit := 50
 	if v := q.Get("limit"); v != "" {
@@ -67,10 +73,10 @@ func (s *Server) usage(w http.ResponseWriter, r *http.Request, _ []byte) {
 				page = append(page, sb)
 			}
 		}
-	} else if off < n {
-		end := min(off+limit, n)
+	} else if off < total {
+		end := min(off+limit, total)
 		page = all[off:end]
-		if end < n {
+		if end < total {
 			next = strconv.Itoa(end)
 		}
 	}
@@ -96,6 +102,19 @@ func (s *Server) usage(w http.ResponseWriter, r *http.Request, _ []byte) {
 	if next != "" {
 		doc["nextCursor"] = next
 	}
+	if nb > 0 {
+		doc["templateBuilds"] = map[string]any{"builds": nb, "runningHours": 0.25 * float64(nb), "allocatedVcpuHours": float64(nb),
+			"allocatedGibHours": 2 * float64(nb), "egressGib": 0, "amountUsd": 0.06 * float64(nb)}
+	}
+	s.mu.Lock()
+	freeCredit := s.UsageFreeCredit
+	s.mu.Unlock()
+	if freeCredit != nil {
+		doc["freeCredit"] = freeCredit
+		doc["totals"].(map[string]any)["creditUsd"], doc["totals"].(map[string]any)["dueUsd"] = 1.351, 0.0
+		writeJSON(w, http.StatusOK, doc)
+		return
+	}
 	// A month on the allocated rate card carries the included block.
 	if period >= "2026-12" {
 		inc := func(used, included, over, usd float64) map[string]any {
@@ -119,7 +138,7 @@ func (s *Server) billing(w http.ResponseWriter, _ *http.Request, _ []byte) {
 		credit = *s.BillingMonthlyCreditUSD
 	}
 	s.mu.Unlock()
-	writeJSON(w, http.StatusOK, map[string]any{
+	doc := map[string]any{
 		"tenant":   map[string]any{"id": "t1", "slug": "acme", "name": "Acme", "planId": "payg", "planName": "Pay as you go", "billingModel": "usage", "status": "active"},
 		"provider": "manual",
 		"rates": []map[string]any{
@@ -134,7 +153,13 @@ func (s *Server) billing(w http.ResponseWriter, _ *http.Request, _ []byte) {
 			"planId": "payg", "status": "draft", "ledgerUsd": 7.5, "subtotalCents": 750, "creditCents": 500, "totalCents": 250,
 			"cappedTotalCents": 250, "updatedAt": "2026-10-01T01:00:00Z", "lines": []any{}}},
 		"asOf": "2026-10-20T10:30:00Z",
-	})
+	}
+	s.mu.Lock()
+	if s.UsageFreeCredit != nil {
+		doc["freeCredit"] = s.UsageFreeCredit
+	}
+	s.mu.Unlock()
+	writeJSON(w, http.StatusOK, doc)
 }
 
 // credit is GET /v1/credit: Server.Credit, or the gateway's 404 for a route it
