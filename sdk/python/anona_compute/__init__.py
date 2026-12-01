@@ -7,6 +7,8 @@ and ``E2B_API_KEY``; this package is optional. It adds:
   ``e2b.Sandbox`` that defaults to the Anona domain.
 - ``sandbox.live``: viewer tokens and embed URLs for the live view.
 - ``sandbox.ssh``: short-lived SSH certificates and an ``ssh_config`` snippet.
+- ``Sandbox.create(..., spot=True)``: a cheaper Spot sandbox that can be stopped after a
+  warning; ``interruption(...)`` and ``is_spot(...)`` read its state.
 - ``sandbox.idle_pause``: pause the sandbox once nothing has used it for a while.
 - ``Sandbox.create`` and ``Sandbox.connect`` wait for capacity: while the fleet
   is full they retry a ``503`` marked ``Should-Retry: true`` after its
@@ -34,6 +36,17 @@ from anona_compute._config import DEFAULT_API_URL, DEFAULT_DOMAIN, ENV_MAP, conf
 from anona_compute.idle import MAX_IDLE_PAUSE_MINUTES, IdlePause
 from anona_compute.live import Live, ViewerToken
 from anona_compute.sandbox import SIZES, Sandbox, SandboxSize, size_metadata
+from anona_compute.spot import (
+    INTERRUPT_AT_METADATA_KEY,
+    INTERRUPTION_METADATA_KEY,
+    INTERRUPTION_SINCE_METADATA_KEY,
+    SPOT_METADATA_KEY,
+    Interruption,
+    InterruptionLevel,
+    interruption,
+    is_spot,
+    spot_metadata,
+)
 from anona_compute.ssh import Ssh, SshCertificate
 
 # A missing API key points at the Anona dashboard, not E2B's.
@@ -54,15 +67,24 @@ __all__ = [
     "DEFAULT_WAIT_FOR_CAPACITY",
     "ENV_MAP",
     "MAX_IDLE_PAUSE_MINUTES",
+    "INTERRUPT_AT_METADATA_KEY",
+    "INTERRUPTION_METADATA_KEY",
+    "INTERRUPTION_SINCE_METADATA_KEY",
     "IdlePause",
+    "Interruption",
+    "InterruptionLevel",
     "Live",
     "SIZES",
     "Sandbox",
     "SandboxSize",
+    "SPOT_METADATA_KEY",
     "Ssh",
     "SshCertificate",
     "ViewerToken",
     "size_metadata",
     "__version__",
     "configure",
+    "interruption",
+    "is_spot",
+    "spot_metadata",
 ]

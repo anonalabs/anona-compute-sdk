@@ -35,6 +35,12 @@ Environment mapping: `ANONA_API_KEY` → `E2B_API_KEY`, `ANONA_DOMAIN` → `E2B_
 
 `size` is `small` (1 vCPU, 2 GiB, 10 GiB disk), `medium` (2, 4 GiB, 20 GiB), `large` (4, 8 GiB, 40 GiB) or `xl` (8, 16 GiB, 80 GiB). Without it a sandbox runs at its template's own size.
 
+`spot=True` (coming soon, not yet available) asks for Spot capacity: cheaper, but the sandbox can
+be stopped at any time after a warning, and it cannot be paused, forked, snapshotted or resumed.
+`anona_compute.interruption(sbx)` returns its warning state: `level` is `None`, `"risk"` (it may be
+stopped soon) or `"notice"` (it will be stopped at `interrupt_at`, about two minutes on, and every
+process in it has been sent `SIGTERM`). `anona_compute.is_spot(sbx)` says whether it runs on Spot.
+
 When every host is full the API answers `503` with `Should-Retry: true` while it starts another.
 `Sandbox.create` and `Sandbox.connect` then wait and retry after each `Retry-After` (held between
 1 and 30 s) for up to 10 minutes: `wait_for_capacity=` (seconds) and `on_capacity_wait=` per call

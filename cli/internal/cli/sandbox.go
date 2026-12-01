@@ -39,21 +39,69 @@ type sandboxView struct {
 	SandboxID string `json:"sandbox_id"`
 	// Name is the sandbox's human name (metadata "name"); the ID stays the
 	// identifier.
-	Name        string            `json:"name,omitempty"`
-	TemplateID  string            `json:"template_id,omitempty"`
-	Alias       string            `json:"alias,omitempty"`
-	State       string            `json:"state,omitempty"`
-	StartedAt   *time.Time        `json:"started_at,omitempty"`
-	EndAt       *time.Time        `json:"end_at,omitempty"`
-	CPUCount    int32             `json:"cpu_count,omitempty"`
-	MemoryMB    int32             `json:"memory_mb,omitempty"`
-	DiskSizeMB  int32             `json:"disk_size_mb,omitempty"`
-	Size        string            `json:"size,omitempty"`
-	EnvdVersion string            `json:"envd_version,omitempty"`
-	Domain      string            `json:"domain,omitempty"`
-	Metadata    map[string]string `json:"metadata,omitempty"`
+	Name       string     `json:"name,omitempty"`
+	TemplateID string     `json:"template_id,omitempty"`
+	Alias      string     `json:"alias,omitempty"`
+	State      string     `json:"state,omitempty"`
+	StartedAt  *time.Time `json:"started_at,omitempty"`
+	EndAt      *time.Time `json:"end_at,omitempty"`
+	CPUCount   int32      `json:"cpu_count,omitempty"`
+	MemoryMB   int32      `json:"memory_mb,omitempty"`
+	DiskSizeMB int32      `json:"disk_size_mb,omitempty"`
+	Size       string     `json:"size,omitempty"`
+	// Capacity is "on-demand" or "spot". Interruption is a Spot sandbox's
+	// warning level ("risk" or "notice"), and InterruptAt when it will be
+	// stopped (at "notice").
+	Capacity     string            `json:"capacity,omitempty"`
+	Interruption string            `json:"interruption,omitempty"`
+	InterruptAt  *time.Time        `json:"interrupt_at,omitempty"`
+	EnvdVersion  string            `json:"envd_version,omitempty"`
+	Domain       string            `json:"domain,omitempty"`
+	Metadata     map[string]string `json:"metadata,omitempty"`
 	// Warnings are the gateway's egress policy warnings from a create.
 	Warnings []string `json:"warnings,omitempty"`
+}
+
+// withCapacity fills the capacity and interruption fields from metadata.
+func (v sandboxView) withCapacity(md map[string]string) sandboxView {
+	v.Capacity = api.Capacity(md)
+	in := api.InterruptionOf(md)
+	v.Interruption = in.Level
+	if !in.InterruptAt.IsZero() {
+		v.InterruptAt = &in.InterruptAt
+	}
+	return v
+}
+
+// capacityCell is the list's CAPACITY column: "-" for on-demand, "spot", or
+// "spot (risk)" / "spot (notice)" once it is warned.
+func capacityCell(md map[string]string) string {
+	if api.Capacity(md) != api.CapacitySpot {
+		return "-"
+	}
+	if lvl := api.InterruptionOf(md).Level; lvl != "" {
+		return "spot (" + lvl + ")"
+	}
+	return "spot"
+}
+
+// describeInterruption is info's Interruption row, e.g. "notice since
+// 2026-12-01T10:00:00Z; stops at 2026-12-01T10:02:00Z".
+func describeInterruption(in api.Interruption) string {
+	s := in.Level
+	switch in.Level {
+	case "risk":
+		s += " (it may be stopped soon)"
+	case "notice":
+		s += " (it will be stopped; its processes were sent SIGTERM)"
+	}
+	if !in.Since.IsZero() {
+		s += " since " + in.Since.Local().Format(time.RFC3339)
+	}
+	if !in.InterruptAt.IsZero() {
+		s += "; stops at " + in.InterruptAt.Local().Format(time.RFC3339)
+	}
+	return s
 }
 
 func viewOfSandbox(s *api.Sandbox) sandboxView {
@@ -71,13 +119,13 @@ func viewOfDetail(s *api.SandboxDetail) sandboxView {
 	if s.Domain != nil {
 		v.Domain = *s.Domain
 	}
-	return v
+	return v.withCapacity(s.Metadata)
 }
 
 func viewOfListed(s *api.ListedSandbox) sandboxView {
 	return sandboxView{SandboxID: s.SandboxID, Name: s.Metadata[api.MetaName], TemplateID: s.TemplateID, Alias: s.Alias, State: s.State,
 		StartedAt: &s.StartedAt, EndAt: &s.EndAt, CPUCount: s.CPUCount, MemoryMB: s.MemoryMB, DiskSizeMB: s.DiskSizeMB,
-		Size: s.Size, EnvdVersion: s.EnvdVersion, Metadata: s.Metadata}
+		Size: s.Size, EnvdVersion: s.EnvdVersion, Metadata: s.Metadata}.withCapacity(s.Metadata)
 }
 
 // parseSeconds accepts a Go duration ("300s", "5m", "1h") or a plain number
@@ -152,6 +200,7 @@ type createOpts struct {
 	count      int
 	failFast   bool
 	size       string
+	spot       bool
 	// parallel, createTimeout and capacityWait shape a --count batch: how
 	// many creates run at once, how long one may take, and how long one
 	// waits while the server has no capacity yet.
@@ -175,6 +224,7 @@ func (o *createOpts) register(c *cobra.Command) {
 	f.StringVarP(&o.template, "template", "t", "", "template ID or alias (default: profile default_template, else \"base\")")
 	f.StringVar(&o.fromSnapshot, "from-snapshot", "", "start from a named snapshot (its ID or name) instead of a template: its memory, disk, size and network policy")
 	f.StringVar(&o.size, "size", "", "sandbox size: small (1 vCPU, 2 GiB, 10 GiB disk), medium (2, 4 GiB, 20 GiB), large (4, 8 GiB, 40 GiB) or xl (8, 16 GiB, 80 GiB); default: the template's own size (on Free, the smallest size the template allows)")
+	f.BoolVar(&o.spot, "spot", false, "run on Spot capacity: cheaper, but it can be stopped at any time after a warning, and cannot be paused, forked, snapshotted or resumed")
 	f.StringVar(&o.timeout, "timeout", "300s", "sandbox lifetime before it is deleted or paused (e.g. 300s, 1h), or \"never\" for no time limit")
 	f.StringArrayVarP(&o.envs, "env", "e", nil, "environment variable KEY=VALUE for the sandbox (repeatable)")
 	f.StringArrayVar(&o.metadata, "metadata", nil, "metadata KEY=VALUE (repeatable)")
@@ -199,6 +249,8 @@ func (o *createOpts) request(defaultTemplate string) (api.NewSandboxV2, error) {
 			return req, usageErr("--from-snapshot and --template: give one")
 		case o.size != "":
 			return req, usageErr("--size cannot be used with --from-snapshot: a snapshot restores at the size it was taken at")
+		case o.spot:
+			return req, usageErr("--spot cannot be used with --from-snapshot: a Spot sandbox cannot start from a snapshot")
 		case o.noInternet || len(o.allowOut) > 0 || len(o.vaultInject) > 0 || o.networkFile != "":
 			return req, usageErr("network flags cannot be used with --from-snapshot: the sandbox runs under the network policy of the sandbox the snapshot was taken of")
 		}
@@ -270,6 +322,18 @@ func (o *createOpts) request(defaultTemplate string) (api.NewSandboxV2, error) {
 			req.AutoPause.IdleMinutes = &mins
 		}
 	}
+	if o.spot {
+		// A Spot sandbox cannot be paused, so anything that would pause it
+		// (--auto-pause, or --idle-pause with a duration) is refused here
+		// rather than by the server.
+		if req.AutoPause != nil {
+			return req, usageErr("--spot cannot be used with --auto-pause or --idle-pause: a Spot sandbox cannot be paused")
+		}
+		if _, ok := req.Metadata[api.MetaCapacity]; ok {
+			return req, usageErr("--spot and --metadata %s: give --spot only", api.MetaCapacity)
+		}
+		req.Capacity = api.CapacitySpot
+	}
 	if req.Network, err = buildNetwork(o.networkFile, o.allowOut, o.vaultInject); err != nil {
 		return req, err
 	}
@@ -294,6 +358,15 @@ Without --size the sandbox runs at the template's own size (on Free, the
 smallest size the template allows: small for base). The first sandbox
 at a size a template was not built at takes longer while that size is
 prepared.
+
+--spot runs the sandbox on Spot capacity (not yet available on every
+deployment): cheaper, but it can be stopped at any time. It is warned first,
+early with a risk warning and then with a notice about two minutes before it is
+stopped, when every process in it is sent SIGTERM; ` + "`anona-compute list`" + ` and
+` + "`anona-compute info`" + ` show the warning. A Spot sandbox cannot be paused, forked,
+snapshotted or resumed, so --spot is refused with --auto-pause, --idle-pause
+and --from-snapshot. Without Spot capacity free the create fails rather than
+running on on-demand capacity.
 
 A create is retried only when the server says it is safe (Should-Retry: true,
 waiting Retry-After). When the server has no capacity yet (a host is starting,
@@ -443,6 +516,10 @@ func (o *createOpts) createBatch(a *app, cl *api.Client, req api.NewSandboxV2, o
 			if a.json() {
 				v := viewOfSandbox(sb)
 				v.Name = req.Metadata[api.MetaName]
+				v.Capacity = api.CapacityOnDemand
+				if req.Capacity != "" {
+					v.Capacity = req.Capacity
+				}
 				a.emit(v)
 			} else {
 				fmt.Fprintln(a.stdout, sb.SandboxID)
@@ -574,7 +651,17 @@ func newListCmd(a *app) *cobra.Command {
 				return nil
 			}
 			tw := tabwriter.NewWriter(a.stdout, 0, 0, 2, ' ', 0)
-			fmt.Fprintln(tw, "SANDBOX ID\tNAME\tTEMPLATE\tSTATE\tCPU\tMEMORY\tSTARTED\tENDS")
+			// The CAPACITY column appears only when a listed sandbox is Spot,
+			// so the table is unchanged for scripts that read it by column.
+			anySpot := false
+			for _, s := range items {
+				anySpot = anySpot || api.Capacity(s.Metadata) == api.CapacitySpot
+			}
+			if anySpot {
+				fmt.Fprintln(tw, "SANDBOX ID\tNAME\tTEMPLATE\tSTATE\tCAPACITY\tCPU\tMEMORY\tSTARTED\tENDS")
+			} else {
+				fmt.Fprintln(tw, "SANDBOX ID\tNAME\tTEMPLATE\tSTATE\tCPU\tMEMORY\tSTARTED\tENDS")
+			}
 			for _, s := range items {
 				tmpl := s.TemplateID
 				if s.Alias != "" {
@@ -584,7 +671,11 @@ func newListCmd(a *app) *cobra.Command {
 				if label == "" {
 					label = "-"
 				}
-				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%d\t%d MiB\t%s\t%s\n", s.SandboxID, label, tmpl, s.State, s.CPUCount, s.MemoryMB,
+				capCol := ""
+				if anySpot {
+					capCol = capacityCell(s.Metadata) + "\t"
+				}
+				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s%d\t%d MiB\t%s\t%s\n", s.SandboxID, label, tmpl, s.State, capCol, s.CPUCount, s.MemoryMB,
 					s.StartedAt.Local().Format(time.DateTime), endsAt(s.EndAt, time.DateTime))
 			}
 			return tw.Flush()
@@ -628,6 +719,14 @@ func newInfoCmd(a *app) *cobra.Command {
 			fmt.Fprintf(tw, "State\t%s\n", v.State)
 			if v.Size != "" {
 				fmt.Fprintf(tw, "Size\t%s\n", v.Size)
+			}
+			// Only a Spot sandbox gets these rows, so the output for every
+			// other sandbox is unchanged for scripts that read it.
+			if v.Capacity == api.CapacitySpot {
+				fmt.Fprintf(tw, "Capacity\t%s\n", v.Capacity)
+				if in := api.InterruptionOf(d.Metadata); in.Level != "" {
+					fmt.Fprintf(tw, "Interruption\t%s\n", describeInterruption(in))
+				}
 			}
 			fmt.Fprintf(tw, "CPU\t%d\n", v.CPUCount)
 			fmt.Fprintf(tw, "Memory\t%d MiB\n", v.MemoryMB)

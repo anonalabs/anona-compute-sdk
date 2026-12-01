@@ -41,6 +41,18 @@ export {
 // ListJobsOpts, RunnerJob, RunnerJobPage, RunnerJobStatus) from "./runners.js" here again.
 export { Sandbox, type AnonaSandboxConnectOpts, type AnonaSandboxOpts } from "./sandbox.js";
 export { SIZES, SIZE_METADATA_KEY, parseSize, withSize, type SandboxSize } from "./size.js";
+export {
+  INTERRUPTION_METADATA_KEY,
+  INTERRUPTION_SINCE_METADATA_KEY,
+  INTERRUPT_AT_METADATA_KEY,
+  SPOT_METADATA_KEY,
+  interruption,
+  isSpot,
+  withSpot,
+  type Interruption,
+  type InterruptionLevel,
+  type MetadataSource,
+} from "./spot.js";
 export { Ssh, type SshCertificate, type SshConfigOpts } from "./ssh.js";
 
 /** @deprecated E2B deprecates `E2B_API_URL`; set `E2B_DOMAIN` instead (decision X-5). */

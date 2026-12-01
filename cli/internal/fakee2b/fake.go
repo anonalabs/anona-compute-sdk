@@ -648,9 +648,25 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request, body []byte) {
 		AllowInternetAccess *bool             `json:"allow_internet_access"`
 		Metadata            map[string]string `json:"metadata"`
 		EnvVars             map[string]string `json:"envVars"`
+		Capacity            string            `json:"capacity"`
 	}
 	if err := json.Unmarshal(body, &req); err != nil {
 		writeErr(w, r, 400, "invalid body: "+err.Error())
+		return
+	}
+	// capacity: "on-demand" (or omitted) or "spot"; a Spot sandbox carries
+	// anona.capacity=spot in its metadata, as the gateway's does.
+	switch req.Capacity {
+	case "", "on-demand":
+	case "spot":
+		md := make(map[string]string, len(req.Metadata)+1)
+		for k, v := range req.Metadata {
+			md[k] = v
+		}
+		md["anona.capacity"] = "spot"
+		req.Metadata = md
+	default:
+		writeErr(w, r, 400, "invalid capacity: use on-demand or spot")
 		return
 	}
 	// autoPause is a boolean, or the gateway's object {"idleMinutes": n},

@@ -98,6 +98,14 @@ export class FakeGateway {
     return id;
   }
 
+  /** Named snapshots, by id. */
+  snapshots = new Map<string, { name: string | null; source: string }>();
+
+  private snapshotJson(id: string) {
+    const s = this.snapshots.get(id)!;
+    return { snapshotID: id, names: s.name ? [s.name] : [], sourceSandboxID: s.source, status: "ready" };
+  }
+
   private send(res: ServerResponse, code: number, body?: unknown, headers: Record<string, string> = {}) {
     if (body === undefined) {
       res.writeHead(code, headers).end();
@@ -116,10 +124,19 @@ export class FakeGateway {
     for (const [k, v] of Object.entries(req.headers)) headers[k] = String(v);
     this.requests.push({ method: req.method ?? "", path, headers, body });
 
-    if (req.method !== "POST" && req.method !== "GET") return this.send(res, 405, { code: 405, message: "method not allowed" });
+    if (req.method !== "POST" && req.method !== "GET" && req.method !== "DELETE") return this.send(res, 405, { code: 405, message: "method not allowed" });
     if (headers["x-api-key"] !== API_KEY) return this.send(res, 401, { code: 401, message: "Invalid API key" });
 
     const parts = path.replace(/^\/+/, "").split("/");
+    if (req.method === "DELETE") {
+      // DELETE /templates/{id}: E2B's deleteSnapshot. 204, or 404 for one it does not have.
+      const id = decodeURIComponent(parts[1] ?? "");
+      if (parts[0] === "templates" && parts.length === 2 && this.snapshots.delete(id)) return this.send(res, 204);
+      return this.send(res, 404, { code: 404, message: "template or snapshot not found" });
+    }
+    if (req.method === "GET" && path.split("?")[0] === "/snapshots") {
+      return this.send(res, 200, [...this.snapshots.keys()].map((id) => this.snapshotJson(id)));
+    }
     if (req.method === "GET") {
       // GET /sandboxes/{id}: what getInfo reads, endAt included.
       const sbx = parts[0] === "sandboxes" && parts.length === 2 ? this.sandboxes.get(parts[1] ?? "") : undefined;
@@ -166,6 +183,14 @@ export class FakeGateway {
       }
       sbx.endAt = this.deadline(body?.timeout as number);
       return this.send(res, 204);
+    }
+    if (parts[0] === "sandboxes" && parts.length === 3 && parts[2] === "snapshots") {
+      // snapshots.go: a named snapshot of a running sandbox; memory=false is refused.
+      if (!this.sandboxes.has(parts[1] ?? "")) return this.send(res, 404, { code: 404, message: "sandbox not found" });
+      if (body?.memory === false) return this.send(res, 400, { code: 400, message: "memory=false is not supported" });
+      const id = `snap_${(this.snapshots.size + 1).toString(16).padStart(24, "0")}`;
+      this.snapshots.set(id, { name: (body?.name as string | undefined) ?? null, source: parts[1] ?? "" });
+      return this.send(res, 201, this.snapshotJson(id));
     }
     if (parts[0] === "sandboxes" && parts.length === 3 && parts[2] === "fork") {
       // fork.go: 0 or more seconds, or -1; one result per fork.

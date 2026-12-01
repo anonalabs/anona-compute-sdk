@@ -87,6 +87,9 @@ type NewSandboxV2 struct {
 	// Size is an Anona extension: small, medium, large or xl. Empty runs the
 	// sandbox at its template's own size.
 	Size string `json:"size,omitempty"`
+	// Capacity is an Anona extension: "spot" or "on-demand". Empty is
+	// on-demand.
+	Capacity string `json:"capacity,omitempty"`
 }
 
 // AutoPause is the create body's "autoPause". The gateway accepts two shapes
