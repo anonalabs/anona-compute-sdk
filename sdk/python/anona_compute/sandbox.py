@@ -12,6 +12,7 @@ from anona_compute._config import DEFAULT_DOMAIN, compute_key
 from anona_compute._wait import CapacityWaitMixin
 from anona_compute.idle import IdlePause
 from anona_compute.live import Live
+from anona_compute.spot import spot_metadata
 from anona_compute.ssh import Ssh
 
 
@@ -33,6 +34,16 @@ def size_metadata(size: str, metadata: dict[str, str] | None = None) -> dict[str
     out = dict(metadata or {})
     out[SIZE_METADATA_KEY] = name
     return out
+
+
+def _with_metadata(args: tuple, kwargs: dict, update) -> tuple[tuple, dict]:
+    """Apply ``update`` to the create metadata, whether it was passed positionally or by keyword."""
+    if len(args) >= 2:  # timeout, metadata given positionally
+        lst = list(args)
+        lst[1] = update(lst[1])
+        return tuple(lst), kwargs
+    kwargs["metadata"] = update(kwargs.get("metadata"))
+    return args, kwargs
 
 
 def anona_defaults() -> ApiParams:
@@ -65,16 +76,23 @@ class Sandbox(CapacityWaitMixin):
         template: str | None = None,
         *args: Any,
         size: str | None = None,
+        spot: bool = False,
         wait_for_capacity: float | None = None,
         on_capacity_wait: OnCapacityWait | None = None,
         **kwargs: Any,
     ):
-        """``e2b.Sandbox.create`` plus ``size`` and the capacity wait.
+        """``e2b.Sandbox.create`` plus ``size``, ``spot`` and the capacity wait.
 
         ``size`` is small, medium, large or xl. A size decides the sandbox's
         vCPU, memory and disk; without one the sandbox runs at its template's
         own size. A size below the template's minimum, or not in your plan, is
         refused with the sizes that would work.
+
+        ``spot=True`` asks for Spot capacity: cheaper, but the sandbox can be
+        stopped at any time after a warning (see ``anona_compute.interruption``),
+        and it cannot be paused, forked, snapshotted or resumed. Not with
+        ``auto_pause``. Without Spot capacity free the create fails rather than
+        running on on-demand capacity.
 
         When the fleet is full the API answers ``503`` with ``Should-Retry:
         true`` and ``Retry-After`` while a host starts. The create then waits
@@ -84,12 +102,9 @@ class Sandbox(CapacityWaitMixin):
         other error is raised at once.
         """
         if size is not None:
-            if len(args) >= 2:  # timeout, metadata given positionally
-                lst = list(args)
-                lst[1] = size_metadata(size, lst[1])
-                args = tuple(lst)
-            else:
-                kwargs["metadata"] = size_metadata(size, kwargs.get("metadata"))
+            args, kwargs = _with_metadata(args, kwargs, lambda md: size_metadata(size, md))
+        if spot:
+            args, kwargs = _with_metadata(args, kwargs, spot_metadata)
         return super().create(
             template, *args, wait_for_capacity=wait_for_capacity, on_capacity_wait=on_capacity_wait, **kwargs
         )

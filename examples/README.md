@@ -15,6 +15,7 @@ export ANONA_API_KEY="$E2B_API_KEY" # the Anona extras and the REST calls read t
 |---|---|---|
 | Create a sandbox and run a command (stock `e2b` SDK) | `python/quickstart.py` | `typescript/quickstart.ts` |
 | Pick a size: Small, Medium, Large or XL | `python/sizes.py` | `typescript/sizes.ts` |
+| Run work on a cheaper Spot sandbox and save it when warned (coming soon) | `python/spot.py` | `typescript/spot.ts` |
 | Open a port with a preview link | `python/preview_link.py` | `typescript/preview_link.ts` |
 | Watch or drive a sandbox with live view | `python/live_view.py` | `typescript/live_view.ts` |
 | Pause a sandbox and resume it | `python/pause_resume.py` | `typescript/pause_resume.ts` |

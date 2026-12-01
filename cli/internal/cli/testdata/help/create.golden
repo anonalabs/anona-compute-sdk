@@ -11,6 +11,15 @@ smallest size the template allows: small for base). The first sandbox
 at a size a template was not built at takes longer while that size is
 prepared.
 
+--spot runs the sandbox on Spot capacity (not yet available on every
+deployment): cheaper, but it can be stopped at any time. It is warned first,
+early with a risk warning and then with a notice about two minutes before it is
+stopped, when every process in it is sent SIGTERM; `anona-compute list` and
+`anona-compute info` show the warning. A Spot sandbox cannot be paused, forked,
+snapshotted or resumed, so --spot is refused with --auto-pause, --idle-pause
+and --from-snapshot. Without Spot capacity free the create fails rather than
+running on on-demand capacity.
+
 A create is retried only when the server says it is safe (Should-Retry: true,
 waiting Retry-After). When the server has no capacity yet (a host is starting,
 or the sandbox server is waking), a create waits up to --capacity-wait (10
@@ -47,6 +56,7 @@ Flags:
       --no-internet                create the sandbox without internet access
       --parallel int               with --count, how many creates run at once (1-20) (default 4)
       --size string                sandbox size: small (1 vCPU, 2 GiB, 10 GiB disk), medium (2, 4 GiB, 20 GiB), large (4, 8 GiB, 40 GiB) or xl (8, 16 GiB, 80 GiB); default: the template's own size (on Free, the smallest size the template allows)
+      --spot                       run on Spot capacity: cheaper, but it can be stopped at any time after a warning, and cannot be paused, forked, snapshotted or resumed
   -t, --template string            template ID or alias (default: profile default_template, else "base")
       --timeout string             sandbox lifetime before it is deleted or paused (e.g. 300s, 1h), or "never" for no time limit (default "300s")
       --vault-inject stringArray   inject a vault secret into requests to a host: HOST:HEADER=[bearer:|basic:]SECRET (repeatable)
