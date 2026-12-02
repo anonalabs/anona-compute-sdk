@@ -82,6 +82,8 @@ type Sandbox struct {
 	PausedWith *bool // memory flag of the last pause
 	AllowNet   *bool
 	AutoPause  bool
+	// AutoPauseSent is whether create sent autoPause at all.
+	AutoPauseSent bool
 	// IdleMinutes is autoPause.idleMinutes when create sent the object form
 	// (nil otherwise).
 	IdleMinutes *int
@@ -692,7 +694,7 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request, body []byte) {
 		sb.EndAt = time.Date(9999, 12, 31, 23, 59, 59, 0, time.UTC)
 	}
 	sb.AllowNet = req.AllowInternetAccess
-	sb.AutoPause, sb.IdleMinutes = autoPause, idleMinutes
+	sb.AutoPause, sb.IdleMinutes, sb.AutoPauseSent = autoPause, idleMinutes, len(bytes.TrimSpace(req.AutoPause)) > 0
 	out := s.sandboxJSON(sb)
 	if len(s.CreateWarnings) > 0 {
 		out["warnings"] = append([]string(nil), s.CreateWarnings...)

@@ -98,9 +98,10 @@ type NewSandboxV2 struct {
 //     deadline, as the boolean true does. n is 1 to 10080 (one week), 0 turns
 //     idle pausing off, and {} takes the team default, else 15.
 //
-// So the object form always carries pause-at-deadline; there is no way to ask
-// for idle pausing alone, which is why create --idle-pause off without
-// --auto-pause sends no autoPause at all.
+// Sending no autoPause at all leaves idle pausing to the gateway's default
+// (off unless it pauses idle sandboxes by default). false turns idle pausing
+// off whatever the default, which is what create --idle-pause off sends
+// without --auto-pause.
 type AutoPause struct {
 	On          bool
 	IdleMinutes *int

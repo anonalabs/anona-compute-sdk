@@ -33,6 +33,8 @@ class FakeGateway:
         self.requests: List[Tuple[str, str, Dict[str, str], Optional[Any]]] = []
         self.revoked: List[str] = []
         self.sandboxes: Dict[str, Dict[str, Any]] = {}
+        # Named snapshots, by id: {"name": str | None, "source": sandbox id}.
+        self.snapshots: Dict[str, Dict[str, Any]] = {}
         # Canned errors: (path, status, body, headers), answered in order to
         # POSTs to that path before the normal handling resumes.
         self.faults: List[Tuple[str, int, Dict[str, Any], Dict[str, str]]] = []
@@ -71,6 +73,15 @@ class FakeGateway:
                     sid = f"sbx{len(gw.sandboxes) + 1:04d}"
                     gw.sandboxes[sid] = {"templateID": body.get("templateID", "base")}
                     return self._send(201, gw.sandbox_json(sid))
+                if parts[0] == "sandboxes" and len(parts) == 3 and parts[2] == "snapshots":
+                    if parts[1] not in gw.sandboxes:
+                        return self._send(404, {"code": 404, "message": "sandbox not found"})
+                    if (body or {}).get("memory") is False:
+                        return self._send(400, {"code": 400, "message": "memory=false is not supported"})
+                    snap = f"snap_{len(gw.snapshots) + 1:024x}"
+                    name = (body or {}).get("name")
+                    gw.snapshots[snap] = {"name": name, "source": parts[1]}
+                    return self._send(201, gw.snapshot_json(snap))
                 if parts[:2] == ["v2", "sandboxes"] and parts[-1] == "connect":
                     sid = parts[2]
                     if sid not in gw.sandboxes:
@@ -131,6 +142,27 @@ class FakeGateway:
                         )
                 return self._send(404, {"code": 404, "message": "not found"})
 
+            def do_GET(self) -> None:  # noqa: N802
+                gw.requests.append(("GET", self.path, {k.lower(): v for k, v in self.headers.items()}, None))
+                if self.headers.get("X-API-Key") != API_KEY:
+                    return self._send(401, {"code": 401, "message": "Invalid API key"})
+                if self.path.split("?")[0] == "/snapshots":
+                    return self._send(200, [gw.snapshot_json(s) for s in gw.snapshots])
+                return self._send(404, {"code": 404, "message": "not found"})
+
+            def do_DELETE(self) -> None:  # noqa: N802
+                gw.requests.append(("DELETE", self.path, {k.lower(): v for k, v in self.headers.items()}, None))
+                if self.headers.get("X-API-Key") != API_KEY:
+                    return self._send(401, {"code": 401, "message": "Invalid API key"})
+                parts = self.path.strip("/").split("/")
+                if parts[0] == "templates" and len(parts) == 2 and parts[1] in gw.snapshots:
+                    del gw.snapshots[parts[1]]
+                    self.send_response(204)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return None
+                return self._send(404, {"code": 404, "message": "template or snapshot not found"})
+
         self._server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.url = f"http://127.0.0.1:{self._server.server_address[1]}"
         self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
@@ -157,6 +189,15 @@ class FakeGateway:
             "envdVersion": "0.2.0",
             "envdAccessToken": "envd-token",
             "domain": "sbx.compute.anonalabs.com",
+        }
+
+    def snapshot_json(self, snap: str) -> Dict[str, Any]:
+        s = self.snapshots[snap]
+        return {
+            "snapshotID": snap,
+            "names": [s["name"]] if s["name"] else [],
+            "sourceSandboxID": s["source"],
+            "status": "ready",
         }
 
     def __enter__(self) -> "FakeGateway":

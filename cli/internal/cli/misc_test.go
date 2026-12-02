@@ -132,19 +132,23 @@ func TestTimeoutNever(t *testing.T) {
 	}
 }
 
-// The gateway reads autoPause {"idleMinutes": n} as pause-on-timeout too, so
-// create --idle-pause off must not send it unless --auto-pause asked for that.
+// The gateway reads autoPause {"idleMinutes": n} as pause-on-timeout too, and
+// no autoPause as the default idle pause, so create --idle-pause off sends
+// autoPause false unless --auto-pause asked for pause-on-timeout.
 func TestCreateIdlePauseAutoPause(t *testing.T) {
 	e := newEnv(t)
 	cases := []struct {
 		args      []string
 		autoPause bool
-		idle      int // -1: no idleMinutes sent
+		idle      int  // -1: no idleMinutes sent
+		sent      bool // autoPause sent at all
 	}{
-		{[]string{"--idle-pause", "off"}, false, -1},
-		{[]string{"--idle-pause", "15m"}, true, 15},
-		{[]string{"--auto-pause", "--idle-pause", "off"}, true, 0},
-		{[]string{"--auto-pause"}, true, -1},
+		{nil, false, -1, false},
+		{[]string{"--idle-pause", "off"}, false, -1, true},
+		{[]string{"--idle-pause", "0"}, false, -1, true},
+		{[]string{"--idle-pause", "15m"}, true, 15, true},
+		{[]string{"--auto-pause", "--idle-pause", "off"}, true, 0, true},
+		{[]string{"--auto-pause"}, true, -1, true},
 	}
 	for _, c := range cases {
 		r := e.must(append([]string{"create"}, c.args...)...)
@@ -156,8 +160,8 @@ func TestCreateIdlePauseAutoPause(t *testing.T) {
 		if sb.IdleMinutes != nil {
 			idle = *sb.IdleMinutes
 		}
-		if sb.AutoPause != c.autoPause || idle != c.idle {
-			t.Errorf("%v: autoPause %v idleMinutes %d, want %v %d", c.args, sb.AutoPause, idle, c.autoPause, c.idle)
+		if sb.AutoPause != c.autoPause || idle != c.idle || sb.AutoPauseSent != c.sent {
+			t.Errorf("%v: autoPause %v (sent %v) idleMinutes %d, want %v (sent %v) %d", c.args, sb.AutoPause, sb.AutoPauseSent, idle, c.autoPause, c.sent, c.idle)
 		}
 	}
 }

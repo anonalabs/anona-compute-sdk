@@ -17,7 +17,11 @@
  * not start, outbound traffic the sandbox makes itself, and API calls *about* the
  * sandbox. A sandbox busy on work it started by itself will still pause.
  *
- * Resume with `Sandbox.connect(sandboxId)`.
+ * Where the platform pauses idle sandboxes by default, a new sandbox pauses
+ * after 15 idle minutes (or the team's idle time) and resumes by itself on the
+ * next SDK call after an idle pause. Turn it off with `off()`, or at create
+ * with `lifecycle: { onTimeout: "kill" }`, which sends `autoPause: false`.
+ * Resume explicitly with `Sandbox.connect(sandboxId)`.
  */
 import { type ConnectionConfig, InvalidArgumentError } from "e2b";
 

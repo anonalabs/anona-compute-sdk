@@ -19,6 +19,7 @@ import (
 	"github.com/anonalabs/anona-compute-sdk/cli/internal/api"
 	"github.com/anonalabs/anona-compute-sdk/cli/internal/auth"
 	"github.com/anonalabs/anona-compute-sdk/cli/internal/config"
+	"github.com/anonalabs/anona-compute-sdk/cli/internal/splash"
 )
 
 var apiListOne = api.ListParams{Limit: 1}
@@ -319,6 +320,7 @@ func (a *app) loginDevice(org string, noBrowser bool) error {
 	}
 	name := a.profileName()
 	p := f.Profiles[name]
+	firstSignIn := !f.HasCredentials()
 	if p.Auth == config.AuthSession {
 		// An earlier login on this profile: revoke that session.
 		if _, err := a.forgetSession(s, &p, true); err != nil {
@@ -358,6 +360,11 @@ func (a *app) loginDevice(org string, noBrowser bool) error {
 	}
 	fmt.Fprintf(a.stderr, "Signed in as %s in organization %s (%s) with role %s.\nSession saved for profile %q in %s.\n",
 		ex.User.Email, ex.Org.Name, ex.Org.Slug, ex.Role, name, where)
+	// Once, on the first sign-in on this machine, and only on a colour
+	// terminal; the session is already saved, so nothing here can undo it.
+	if firstSignIn && splash.Eligible(a.stderr, a.getenv) {
+		splash.Play(a.stderr)
+	}
 	return nil
 }
 

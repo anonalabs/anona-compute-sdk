@@ -18,7 +18,11 @@ still running. Not counted: CPU burned inside the guest by something envd did no
 start, outbound traffic the sandbox makes itself, and API calls *about* the
 sandbox. A sandbox busy on work it started by itself will still pause.
 
-Resume with ``Sandbox.connect(sandbox_id)``.
+Where the platform pauses idle sandboxes by default, a new sandbox pauses after
+15 idle minutes (or the team's idle time) and resumes by itself on the next SDK
+call after an idle pause. Turn it off with ``off()``, or at create with
+``lifecycle={"on_timeout": "kill"}``, which sends ``autoPause: false``. Resume
+explicitly with ``Sandbox.connect(sandbox_id)``.
 """
 
 from __future__ import annotations
