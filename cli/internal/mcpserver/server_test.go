@@ -165,6 +165,41 @@ func TestCreateSandboxShowsWarnings(t *testing.T) {
 	}
 }
 
+// Sandboxes pause when idle by default, so idle_pause_minutes 0 must send
+// autoPause false (off, killed at the lifetime); {"idleMinutes": 0} would
+// turn the kill into a pause.
+func TestCreateIdlePauseMinutes(t *testing.T) {
+	cs, fake := connect(t, false)
+	lastAutoPause := func() (json.RawMessage, bool) {
+		var body map[string]json.RawMessage
+		for _, r := range fake.Requests() {
+			if r.Method == "POST" && r.Path == "/v2/sandboxes" {
+				body = nil
+				_ = json.Unmarshal([]byte(r.Body), &body)
+			}
+		}
+		ap, ok := body["autoPause"]
+		return ap, ok
+	}
+	for _, c := range []struct {
+		in   map[string]any
+		want string // "": not sent
+	}{
+		{map[string]any{"template": "base"}, ""},
+		{map[string]any{"template": "base", "idle_pause_minutes": 0}, "false"},
+		{map[string]any{"template": "base", "idle_pause_minutes": 30}, `{"idleMinutes":30}`},
+		{map[string]any{"template": "base", "auto_pause": true, "idle_pause_minutes": 0}, `{"idleMinutes":0}`},
+	} {
+		if _, res := call(t, cs, "create_sandbox", c.in); res.IsError {
+			t.Fatalf("%v: %v", c.in, res.Content)
+		}
+		ap, ok := lastAutoPause()
+		if (c.want == "") == ok || (ok && string(ap) != c.want) {
+			t.Errorf("%v: autoPause %s (sent %v), want %q", c.in, ap, ok, c.want)
+		}
+	}
+}
+
 // create_sandbox takes a size like `anona-compute create --size`, passed
 // through to the create body; anything but the four sizes is refused by the
 // schema before a request is made.

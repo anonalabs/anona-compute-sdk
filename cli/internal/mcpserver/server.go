@@ -226,7 +226,7 @@ func (s *server) registerWrite(srv *mcp.Server) {
 		Name: "create_sandbox",
 		Description: "Create and start a new sandbox (a microVM) and return its sandbox_id. Templates: base (Ubuntu with bash, git, curl), python, node, code-interpreter, desktop (XFCE desktop for computer use), agent-desktop (the desktop plus the coding-agent CLIs), pi (the Pi coding agent, headless), or a custom template. " +
 			"size picks the vCPU, memory and disk (small, medium, large or xl); without it the sandbox runs at the template's own size. " +
-			"timeout_seconds is the lifetime (default 300); -1 means no time limit (the sandbox runs until killed). Kill sandboxes you no longer need.",
+			"timeout_seconds is the lifetime (default 300); -1 means no time limit (the sandbox runs until killed). idle_pause_minutes pauses it after that many idle minutes (0: never); omitted, the platform's default applies. Kill sandboxes you no longer need.",
 		Annotations: annotate(additive, "Create sandbox"),
 		InputSchema: schema[createIn](func(p map[string]*jsonschema.Schema) {
 			p["timeout_seconds"].Minimum = fptr(-1)
@@ -427,7 +427,7 @@ type createIn struct {
 	TimeoutSeconds   *int32            `json:"timeout_seconds,omitempty" jsonschema:"lifetime in seconds (default 300); -1 for no time limit"`
 	Internet         *bool             `json:"internet,omitempty" jsonschema:"allow outbound internet access (default true)"`
 	AutoPause        bool              `json:"auto_pause,omitempty" jsonschema:"pause instead of kill when the lifetime runs out"`
-	IdlePauseMinutes *int              `json:"idle_pause_minutes,omitempty" jsonschema:"pause the sandbox after this many minutes with nothing using it (1 to 10080); 0 turns it off. Unrelated to the lifetime"`
+	IdlePauseMinutes *int              `json:"idle_pause_minutes,omitempty" jsonschema:"pause the sandbox after this many minutes with nothing using it (1 to 10080); 0 turns it off; omitted, the platform's default applies. Unrelated to the lifetime"`
 	Metadata         map[string]string `json:"metadata,omitempty" jsonschema:"labels to find the sandbox by later (list_sandboxes metadata filter)"`
 	EnvVars          map[string]string `json:"env_vars,omitempty" jsonschema:"environment variables for every command in the sandbox"`
 }
@@ -860,10 +860,16 @@ func (s *server) createSandbox(ctx context.Context, _ *mcp.CallToolRequest, in c
 		if *in.IdlePauseMinutes < 0 || *in.IdlePauseMinutes > api.MaxIdlePauseMinutes {
 			return nil, createOut{}, fmt.Errorf("idle_pause_minutes must be 0 (off) to %d", api.MaxIdlePauseMinutes)
 		}
-		if req.AutoPause == nil {
-			req.AutoPause = &api.AutoPause{On: true}
+		switch {
+		case *in.IdlePauseMinutes == 0 && req.AutoPause == nil:
+			// Off, and still killed at the lifetime: {"idleMinutes": 0} would pause there.
+			req.AutoPause = &api.AutoPause{On: false}
+		default:
+			if req.AutoPause == nil {
+				req.AutoPause = &api.AutoPause{On: true}
+			}
+			req.AutoPause.IdleMinutes = in.IdlePauseMinutes
 		}
-		req.AutoPause.IdleMinutes = in.IdlePauseMinutes
 	}
 	sb, err := s.cfg.API.CreateSandbox(ctx, req)
 	if err != nil {

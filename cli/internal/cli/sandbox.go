@@ -182,7 +182,7 @@ func (o *createOpts) register(c *cobra.Command) {
 	f.BoolVar(&o.noInternet, "no-internet", false, "create the sandbox without internet access")
 	f.BoolVar(&o.autoPause, "auto-pause", false, "pause instead of delete when the timeout ends")
 	f.StringVar(&o.idlePause, "idle-pause", "",
-		"pause the sandbox after this long with nothing using it (e.g. 15m, 1h, 2d, up to 7d); \"off\" disables it. A duration also makes the timeout pause the sandbox instead of deleting it, as --auto-pause does")
+		"pause the sandbox after this long with nothing using it (e.g. 15m, 1h, 2d, up to 7d); \"off\" disables it, including any idle pause the platform gives by default. A duration also makes the timeout pause the sandbox instead of deleting it, as --auto-pause does")
 	f.StringArrayVar(&o.allowOut, "allow-out", nil, "host the sandbox may reach (repeatable); with --no-internet this is the allow-list")
 	f.StringArrayVar(&o.vaultInject, "vault-inject", nil,
 		"inject a vault secret into requests to a host: HOST:HEADER=[bearer:|basic:]SECRET (repeatable)")
@@ -259,11 +259,14 @@ func (o *createOpts) request(defaultTemplate string) (api.NewSandboxV2, error) {
 			return req, err
 		}
 		// The gateway reads the object form {"idleMinutes": n} as pause-on-
-		// timeout too. Without
-		// --auto-pause, "off" therefore sends nothing: no autoPause already
-		// means no idle pausing, and {"idleMinutes": 0} would have turned the
+		// timeout too, and sending no autoPause means pause after the
+		// default idle time. Without --auto-pause, "off" is therefore
+		// autoPause false: {"idleMinutes": 0} would have turned the
 		// timeout's delete into a pause.
-		if mins > 0 || req.AutoPause != nil {
+		switch {
+		case mins == 0 && req.AutoPause == nil:
+			req.AutoPause = &api.AutoPause{On: false}
+		default:
 			if req.AutoPause == nil {
 				req.AutoPause = &api.AutoPause{On: true}
 			}

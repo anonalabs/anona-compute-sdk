@@ -47,6 +47,16 @@ type File struct {
 	Profiles map[string]Profile `toml:"profiles"`
 }
 
+// HasCredentials reports whether any profile holds a sign-in or an API key.
+func (f *File) HasCredentials() bool {
+	for _, p := range f.Profiles {
+		if p.Auth != "" || p.APIKey != "" {
+			return true
+		}
+	}
+	return false
+}
+
 // Keys lists the settable profile keys.
 var Keys = []string{"api_url", "api_key", "domain", "default_template", "web_url"}
 
