@@ -17,7 +17,11 @@ func newPreviewCmd(a *app) *cobra.Command {
 
 Anyone with the link can open that port in a browser until it expires (--ttl,
 default 1h, at most 24h): the sandbox edge exchanges it for a cookie scoped to
-that port's host. Other ports and envd stay private.
+that port's host. Other ports and envd stay private, unless the sandbox allows
+public traffic: on paid plans a new sandbox does, and then every port is open to
+anyone and --private on one port does not close it (the command says so). Create
+the sandbox with --network-file holding {"allowPublicTraffic": false} to keep
+ports private.
 
   anona-compute preview <id> 3000
   anona-compute preview <id> 3000 --ttl 15m
@@ -68,6 +72,17 @@ that port's host. Other ports and envd stay private.
 				}
 				if a.json() {
 					a.emit(s)
+					return nil
+				}
+				if s.AllowPublicTraffic {
+					// The sandbox-level flag opens every port, so the per-port
+					// setting cannot make one private. Say what is true.
+					if public {
+						a.printf("port %d of %s is listed public; this sandbox allows public traffic on every port anyway\n", port, id)
+					} else {
+						a.printf("port %d of %s has no public listing, but it is STILL reachable by anyone: this sandbox allows public traffic on every port.\n"+
+							"A running sandbox cannot be switched; create it with --network-file holding {\"allowPublicTraffic\": false} to keep ports private.\n", port, id)
+					}
 					return nil
 				}
 				state := "private (links only)"

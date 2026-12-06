@@ -25,5 +25,9 @@ func execReplace(path string, args, env []string) error {
 	return nil
 }
 
+// pipeHasData cannot see queued bytes on Windows without a platform call, so
+// it reports true and the stdin warning keeps its earlier behaviour there.
+func pipeHasData(f *os.File) bool { return true }
+
 // notifyWinch is a no-op: Windows has no terminal resize signal.
 func notifyWinch(ch chan os.Signal) {}

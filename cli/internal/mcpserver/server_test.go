@@ -458,3 +458,36 @@ func TestToolErrorCarriesRequestID(t *testing.T) {
 		t.Fatalf("error text %q lacks the request ID", text)
 	}
 }
+
+// TestPauseSandboxTideRefused: a Tide sandbox's pause is refused with 409
+// spot_not_pausable. pause_sandbox must be a tool error naming the refusal,
+// not "already_paused", and the sandbox stays running.
+func TestPauseSandboxTideRefused(t *testing.T) {
+	cs, fake := connect(t, false)
+	// The fake, like the gateway, knows a Tide sandbox by anona.capacity=spot.
+	out, res := call(t, cs, "create_sandbox", map[string]any{"template": "base", "metadata": map[string]any{"anona.capacity": "spot"}})
+	if res.IsError {
+		t.Fatalf("create: %v", res.Content)
+	}
+	id := out["sandbox_id"].(string)
+	out, res = call(t, cs, "pause_sandbox", map[string]any{"sandbox_id": id})
+	if !res.IsError {
+		t.Fatalf("pause of a Tide sandbox succeeded: %v", out)
+	}
+	if txt := res.Content[0].(*mcp.TextContent).Text; !strings.Contains(txt, "spot_not_pausable") || !strings.Contains(txt, "Tide sandbox") {
+		t.Fatalf("pause error %q, want the Tide refusal", txt)
+	}
+	if sb, _ := fake.Sandbox(id); sb.State != "running" {
+		t.Fatalf("state %q after a refused pause", sb.State)
+	}
+
+	// A real second pause of an on-demand sandbox is still already_paused.
+	out, _ = call(t, cs, "create_sandbox", map[string]any{"template": "base"})
+	id = out["sandbox_id"].(string)
+	for i, want := range []string{"paused", "already_paused"} {
+		out, res = call(t, cs, "pause_sandbox", map[string]any{"sandbox_id": id})
+		if res.IsError || out["status"] != want {
+			t.Fatalf("pause %d: %v %v, want %s", i, out, res.Content, want)
+		}
+	}
+}

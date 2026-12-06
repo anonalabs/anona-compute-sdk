@@ -6,16 +6,23 @@ Reach the desktop of a sandbox (desktop template).
                                           gets its own session through the relay
   anona-compute desktop ID --mode novnc           print the E2B-compatible noVNC URL on port
                                           6080 (started by the e2b-desktop SDK)
+  anona-compute desktop ID --screenshot FILE.png  save a PNG of the screen to FILE.png
+
+--screenshot starts the desktop first if nothing is running (Xvfb, XFCE and the
+VNC server behind the live view, the same as opening the live view does), so it
+works on a sandbox created from the CLI as well as one created by the
+e2b-desktop SDK. It works on the desktop, agent-desktop and android templates.
 
 Usage:
   anona-compute desktop SANDBOX_ID [flags]
 
 Flags:
-      --force         go ahead even if the sandbox's template has no desktop
-  -h, --help          help for desktop
-      --mode string   live (Anona relay) or novnc (E2B noVNC URL) (default "live")
-      --view-only     with --vnc: view scope (the sandbox serves a view-only VNC server)
-      --vnc string    serve the desktop as VNC on this local address (for example 127.0.0.1:5901)
+      --force               go ahead even if the sandbox's template has no desktop
+  -h, --help                help for desktop
+      --mode string         live (Anona relay) or novnc (E2B noVNC URL) (default "live")
+      --screenshot string   save a PNG screenshot of the desktop to this file (starts the desktop if needed)
+      --view-only           with --vnc: view scope (the sandbox serves a view-only VNC server)
+      --vnc string          serve the desktop as VNC on this local address (for example 127.0.0.1:5901)
 
 Global Flags:
       --api-key string             API key (env ANONA_COMPUTE_API_KEY, ANONA_API_KEY, E2B_API_KEY)

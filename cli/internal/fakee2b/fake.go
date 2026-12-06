@@ -94,6 +94,10 @@ type Sandbox struct {
 	Metrics     []Metric
 	ForkedFrom  string
 	LastTimeout int32
+	// AllowPublic is the sandbox-level allowPublicTraffic flag; PublicPorts
+	// are the ports listed public on top of it.
+	AllowPublic bool
+	PublicPorts []int
 }
 
 // LogEntry is components.schemas.SandboxLogEntry.
@@ -367,6 +371,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/credit", s.auth(s.credit))
 	mux.HandleFunc("POST /v1/sandboxes/{sandboxID}/preview-links", s.auth(s.previewLink))
 	mux.HandleFunc("PUT /v1/sandboxes/{sandboxID}/name", s.auth(s.setName))
+	mux.HandleFunc("PUT /v1/sandboxes/{sandboxID}/ports/{port}", s.auth(s.setPort))
 	s.mountEnvd(mux)
 	return mux
 }
@@ -483,6 +488,25 @@ func writeErr(w http.ResponseWriter, r *http.Request, status int, msg string) {
 	// The gateway names every request in X-Request-Id.
 	w.Header().Set("X-Request-Id", "req-fake-"+strconv.Itoa(status))
 	writeJSON(w, status, errBody{Code: int32(status), Message: msg})
+}
+
+// writeErrCode is writeErr with the gateway's error_code.
+func writeErrCode(w http.ResponseWriter, status int, code, msg string) {
+	w.Header().Set("X-Request-Id", "req-fake-"+strconv.Itoa(status))
+	writeJSON(w, status, errBody{Code: int32(status), ErrorCode: code, Message: msg})
+}
+
+// spotRefusal answers the gateway's 409 for an operation a Spot (Tide)
+// sandbox cannot do (gateway handlers/sandboxes/spot.go) and reports
+// whether it did.
+func spotRefusal(w http.ResponseWriter, _ *http.Request, sb *Sandbox, what, code string) bool {
+	if sb.Metadata["anona.capacity"] != "spot" {
+		return false
+	}
+	writeErrCode(w, http.StatusConflict, code,
+		fmt.Sprintf("sandbox %q is a Tide sandbox and cannot be %s: its capacity can be stopped at any time, so it keeps no saved state; "+
+			"use a Standard sandbox for work that must be paused or copied", sb.ID, what))
+	return true
 }
 
 // Fault is an error answered by something in front of the gateway (a proxy
@@ -650,9 +674,25 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request, body []byte) {
 		AllowInternetAccess *bool             `json:"allow_internet_access"`
 		Metadata            map[string]string `json:"metadata"`
 		EnvVars             map[string]string `json:"envVars"`
+		Capacity            string            `json:"capacity"`
 	}
 	if err := json.Unmarshal(body, &req); err != nil {
 		writeErr(w, r, 400, "invalid body: "+err.Error())
+		return
+	}
+	// capacity: "on-demand" (or omitted) or "spot"; a Spot sandbox carries
+	// anona.capacity=spot in its metadata, as the gateway's does.
+	switch req.Capacity {
+	case "", "on-demand", "standard":
+	case "spot", "tide":
+		md := make(map[string]string, len(req.Metadata)+1)
+		for k, v := range req.Metadata {
+			md[k] = v
+		}
+		md["anona.capacity"] = "spot"
+		req.Metadata = md
+	default:
+		writeErr(w, r, 400, "invalid capacity: use standard or tide")
 		return
 	}
 	// autoPause is a boolean, or the gateway's object {"idleMinutes": n},
@@ -893,6 +933,9 @@ func (s *Server) pause(w http.ResponseWriter, r *http.Request, body []byte) {
 	if sb == nil {
 		return
 	}
+	if spotRefusal(w, r, sb, "paused", "spot_not_pausable") {
+		return
+	}
 	if sb.State == "paused" {
 		writeErr(w, r, 409, "sandbox is already paused")
 		return
@@ -980,6 +1023,10 @@ func (s *Server) fork(w http.ResponseWriter, r *http.Request, body []byte) {
 	s.mu.Lock()
 	src := s.lookup(w, r)
 	if src == nil {
+		s.mu.Unlock()
+		return
+	}
+	if spotRefusal(w, r, src, "forked", "spot_not_snapshottable") {
 		s.mu.Unlock()
 		return
 	}
@@ -1398,4 +1445,42 @@ func (s *Server) envdSignal(req *connect.Request[dynamicpb.Message], outDesc pro
 	}
 	_ = syscall.Kill(-cmd.Process.Pid, sig)
 	return connect.NewResponse(dynamicpb.NewMessage(outDesc)), nil
+}
+
+// SetAllowPublic sets a sandbox's sandbox-level allowPublicTraffic flag.
+func (s *Server) SetAllowPublic(id string, v bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.sandboxes[id].AllowPublic = v
+}
+
+// setPort answers like the gateway's PUT /v1/sandboxes/{id}/ports/{port}: it
+// lists or unlists the port and returns the access settings, with the
+// sandbox-level allowPublicTraffic flag as the gateway reports it.
+func (s *Server) setPort(w http.ResponseWriter, r *http.Request, body []byte) {
+	var in struct {
+		Public *bool `json:"public"`
+	}
+	port, err := strconv.Atoi(r.PathValue("port"))
+	if json.Unmarshal(body, &in) != nil || in.Public == nil || err != nil {
+		writeErr(w, r, 400, `body must be {"public": true|false}`)
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sb := s.lookup(w, r)
+	if sb == nil {
+		return
+	}
+	ports := []int{}
+	for _, p := range sb.PublicPorts {
+		if p != port {
+			ports = append(ports, p)
+		}
+	}
+	if *in.Public {
+		ports = append(ports, port)
+	}
+	sb.PublicPorts = ports
+	writeJSON(w, 200, map[string]any{"sandboxID": sb.ID, "allowPublicTraffic": sb.AllowPublic, "publicPorts": ports})
 }

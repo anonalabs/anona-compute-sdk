@@ -57,6 +57,10 @@ func (s *Server) registerSnapshots(mux *http.ServeMux) {
 			s.mu.Unlock()
 			return
 		}
+		if spotRefusal(w, r, src, "snapshotted", "spot_not_snapshottable") {
+			s.mu.Unlock()
+			return
+		}
 		if src.State != "running" {
 			s.mu.Unlock()
 			writeErr(w, r, 409, "sandbox is not running: only a running sandbox can be snapshotted; resume it first")

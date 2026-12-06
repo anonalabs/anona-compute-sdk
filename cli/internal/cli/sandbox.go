@@ -39,21 +39,70 @@ type sandboxView struct {
 	SandboxID string `json:"sandbox_id"`
 	// Name is the sandbox's human name (metadata "name"); the ID stays the
 	// identifier.
-	Name        string            `json:"name,omitempty"`
-	TemplateID  string            `json:"template_id,omitempty"`
-	Alias       string            `json:"alias,omitempty"`
-	State       string            `json:"state,omitempty"`
-	StartedAt   *time.Time        `json:"started_at,omitempty"`
-	EndAt       *time.Time        `json:"end_at,omitempty"`
-	CPUCount    int32             `json:"cpu_count,omitempty"`
-	MemoryMB    int32             `json:"memory_mb,omitempty"`
-	DiskSizeMB  int32             `json:"disk_size_mb,omitempty"`
-	Size        string            `json:"size,omitempty"`
-	EnvdVersion string            `json:"envd_version,omitempty"`
-	Domain      string            `json:"domain,omitempty"`
-	Metadata    map[string]string `json:"metadata,omitempty"`
+	Name       string     `json:"name,omitempty"`
+	TemplateID string     `json:"template_id,omitempty"`
+	Alias      string     `json:"alias,omitempty"`
+	State      string     `json:"state,omitempty"`
+	StartedAt  *time.Time `json:"started_at,omitempty"`
+	EndAt      *time.Time `json:"end_at,omitempty"`
+	CPUCount   int32      `json:"cpu_count,omitempty"`
+	MemoryMB   int32      `json:"memory_mb,omitempty"`
+	DiskSizeMB int32      `json:"disk_size_mb,omitempty"`
+	Size       string     `json:"size,omitempty"`
+	// Capacity is "on-demand" or "spot" on the wire (shown as Standard and
+	// Tide in text, but kept as is here for scripts). Interruption is a Tide sandbox's
+	// warning level ("risk" or "notice"), and InterruptAt when it will be
+	// stopped (at "notice").
+	Capacity     string            `json:"capacity,omitempty"`
+	Interruption string            `json:"interruption,omitempty"`
+	InterruptAt  *time.Time        `json:"interrupt_at,omitempty"`
+	EnvdVersion  string            `json:"envd_version,omitempty"`
+	Domain       string            `json:"domain,omitempty"`
+	Metadata     map[string]string `json:"metadata,omitempty"`
 	// Warnings are the gateway's egress policy warnings from a create.
 	Warnings []string `json:"warnings,omitempty"`
+}
+
+// withCapacity fills the capacity and interruption fields from metadata.
+func (v sandboxView) withCapacity(md map[string]string) sandboxView {
+	v.Capacity = api.Capacity(md)
+	in := api.InterruptionOf(md)
+	v.Interruption = in.Level
+	if !in.InterruptAt.IsZero() {
+		v.InterruptAt = &in.InterruptAt
+	}
+	return v
+}
+
+// capacityCell is the list's CAPACITY column: "standard", "tide", or
+// "tide (risk)" / "tide (notice)" once it is warned.
+func capacityCell(md map[string]string) string {
+	if api.Capacity(md) != api.CapacitySpot {
+		return "standard"
+	}
+	if lvl := api.InterruptionOf(md).Level; lvl != "" {
+		return "tide (" + lvl + ")"
+	}
+	return "tide"
+}
+
+// describeInterruption is info's Interruption row, e.g. "notice since
+// 2026-12-01T10:00:00Z; stops at 2026-12-01T10:02:00Z".
+func describeInterruption(in api.Interruption) string {
+	s := in.Level
+	switch in.Level {
+	case "risk":
+		s += " (it may be stopped soon)"
+	case "notice":
+		s += " (it will be stopped; its processes were sent SIGTERM)"
+	}
+	if !in.Since.IsZero() {
+		s += " since " + in.Since.Local().Format(time.RFC3339)
+	}
+	if !in.InterruptAt.IsZero() {
+		s += "; stops at " + in.InterruptAt.Local().Format(time.RFC3339)
+	}
+	return s
 }
 
 func viewOfSandbox(s *api.Sandbox) sandboxView {
@@ -71,13 +120,13 @@ func viewOfDetail(s *api.SandboxDetail) sandboxView {
 	if s.Domain != nil {
 		v.Domain = *s.Domain
 	}
-	return v
+	return v.withCapacity(s.Metadata)
 }
 
 func viewOfListed(s *api.ListedSandbox) sandboxView {
 	return sandboxView{SandboxID: s.SandboxID, Name: s.Metadata[api.MetaName], TemplateID: s.TemplateID, Alias: s.Alias, State: s.State,
 		StartedAt: &s.StartedAt, EndAt: &s.EndAt, CPUCount: s.CPUCount, MemoryMB: s.MemoryMB, DiskSizeMB: s.DiskSizeMB,
-		Size: s.Size, EnvdVersion: s.EnvdVersion, Metadata: s.Metadata}
+		Size: s.Size, EnvdVersion: s.EnvdVersion, Metadata: s.Metadata}.withCapacity(s.Metadata)
 }
 
 // parseSeconds accepts a Go duration ("300s", "5m", "1h") or a plain number
@@ -152,6 +201,9 @@ type createOpts struct {
 	count      int
 	failFast   bool
 	size       string
+	spot       bool
+	// capacity is --capacity, "standard" or "tide": the same choice as --spot.
+	capacity string
 	// parallel, createTimeout and capacityWait shape a --count batch: how
 	// many creates run at once, how long one may take, and how long one
 	// waits while the server has no capacity yet.
@@ -174,7 +226,13 @@ func (o *createOpts) register(c *cobra.Command) {
 	f := c.Flags()
 	f.StringVarP(&o.template, "template", "t", "", "template ID or alias (default: profile default_template, else \"base\")")
 	f.StringVar(&o.fromSnapshot, "from-snapshot", "", "start from a named snapshot (its ID or name) instead of a template: its memory, disk, size and network policy")
-	f.StringVar(&o.size, "size", "", "sandbox size: small (1 vCPU, 2 GiB, 10 GiB disk), medium (2, 4 GiB, 20 GiB), large (4, 8 GiB, 40 GiB) or xl (8, 16 GiB, 80 GiB); default: the template's own size (on Free, the smallest size the template allows)")
+	f.StringVar(&o.size, "size", "", "sandbox size: small (1 vCPU, 2 GiB, 10 GiB disk), medium (2, 4 GiB, 20 GiB), large (4, 8 GiB, 40 GiB) or xl (8, 16 GiB, 80 GiB); default: the smallest size that meets the template's minimum (small for base, medium for desktop, agent-desktop and android)")
+	f.BoolVar(&o.spot, "spot", false, "run on Tide capacity (same as --capacity tide): half price, but it can be stopped at any time when capacity is needed, and is not saved: it cannot be paused, forked, snapshotted or resumed")
+	f.StringVar(&o.capacity, "capacity", "", "capacity: standard (runs until you stop it; the default) or tide (half price; can be stopped at any time when capacity is needed, and is not saved)")
+	// Hidden until Tide launches, so the help and the generated CLI reference
+	// do not document them; they work the same either way.
+	_ = f.MarkHidden("spot")
+	_ = f.MarkHidden("capacity")
 	f.StringVar(&o.timeout, "timeout", "300s", "sandbox lifetime before it is deleted or paused (e.g. 300s, 1h), or \"never\" for no time limit")
 	f.StringArrayVarP(&o.envs, "env", "e", nil, "environment variable KEY=VALUE for the sandbox (repeatable)")
 	f.StringArrayVar(&o.metadata, "metadata", nil, "metadata KEY=VALUE (repeatable)")
@@ -191,6 +249,18 @@ func (o *createOpts) register(c *cobra.Command) {
 
 func (o *createOpts) request(defaultTemplate string) (api.NewSandboxV2, error) {
 	req := api.NewSandboxV2{TemplateID: o.template}
+	// --capacity is an alias of --spot: "tide" is the same as --spot.
+	switch strings.ToLower(strings.TrimSpace(o.capacity)) {
+	case "":
+	case "standard", "on-demand":
+		if o.spot {
+			return req, usageErr("--spot and --capacity standard: give one")
+		}
+	case "tide", "spot":
+		o.spot = true
+	default:
+		return req, usageErr("--capacity %q: use standard or tide", o.capacity)
+	}
 	if o.fromSnapshot != "" {
 		// A snapshot restores at its own size and under the network policy
 		// of the sandbox it was taken of; the gateway refuses either set here.
@@ -199,6 +269,8 @@ func (o *createOpts) request(defaultTemplate string) (api.NewSandboxV2, error) {
 			return req, usageErr("--from-snapshot and --template: give one")
 		case o.size != "":
 			return req, usageErr("--size cannot be used with --from-snapshot: a snapshot restores at the size it was taken at")
+		case o.spot:
+			return req, usageErr("--spot and --capacity tide cannot be used with --from-snapshot: a Tide sandbox cannot start from a snapshot")
 		case o.noInternet || len(o.allowOut) > 0 || len(o.vaultInject) > 0 || o.networkFile != "":
 			return req, usageErr("network flags cannot be used with --from-snapshot: the sandbox runs under the network policy of the sandbox the snapshot was taken of")
 		}
@@ -273,6 +345,18 @@ func (o *createOpts) request(defaultTemplate string) (api.NewSandboxV2, error) {
 			req.AutoPause.IdleMinutes = &mins
 		}
 	}
+	if o.spot {
+		// A Tide sandbox cannot be paused, so anything that would pause it
+		// (--auto-pause, or --idle-pause with a duration) is refused here
+		// rather than by the server. --idle-pause off is autoPause false.
+		if req.AutoPause != nil && (req.AutoPause.On || req.AutoPause.IdleMinutes != nil) {
+			return req, usageErr("--spot and --capacity tide cannot be used with --auto-pause or --idle-pause with a time: a Tide sandbox cannot be paused")
+		}
+		if _, ok := req.Metadata[api.MetaCapacity]; ok {
+			return req, usageErr("--spot and --metadata %s: give --spot (or --capacity tide) only", api.MetaCapacity)
+		}
+		req.Capacity = api.CapacitySpot
+	}
 	if req.Network, err = buildNetwork(o.networkFile, o.allowOut, o.vaultInject); err != nil {
 		return req, err
 	}
@@ -292,9 +376,10 @@ Every template has a minimum size, and a size below it, or one your plan does
 not include, is refused with the sizes that would work (` + "`anona-compute template info`" + `
 lists them). A template your team built has its own vCPU, memory and disk as
 its minimum. A built-in template's minimum is set for it instead: small for
-base, python, node and code-interpreter, medium for desktop and agent-desktop.
-Without --size the sandbox runs at the template's own size (on Free, the
-smallest size the template allows: small for base). The first sandbox
+base, python, node and code-interpreter, medium for desktop, agent-desktop,
+android and android-headless.
+Without --size the sandbox runs at that minimum, on every plan: small for
+base, medium for desktop. The first sandbox
 at a size a template was not built at takes longer while that size is
 prepared.
 
@@ -367,6 +452,8 @@ func (a *app) waitForCapacity(cl *api.Client, wait time.Duration, mu *sync.Mutex
 			why = "the sandbox server is starting"
 		case "sandbox_size_preparing":
 			why = "the template is being prepared at this size"
+		case "spot_capacity_pending":
+			why = "Tide capacity is being added"
 		}
 		mu.Lock()
 		fmt.Fprintf(a.stderr, "anona-compute: waiting for capacity: %s, retrying in %s (%s elapsed)\n",
@@ -446,6 +533,10 @@ func (o *createOpts) createBatch(a *app, cl *api.Client, req api.NewSandboxV2, o
 			if a.json() {
 				v := viewOfSandbox(sb)
 				v.Name = req.Metadata[api.MetaName]
+				v.Capacity = api.CapacityOnDemand
+				if req.Capacity != "" {
+					v.Capacity = req.Capacity
+				}
 				a.emit(v)
 			} else {
 				fmt.Fprintln(a.stdout, sb.SandboxID)
@@ -577,7 +668,17 @@ func newListCmd(a *app) *cobra.Command {
 				return nil
 			}
 			tw := tabwriter.NewWriter(a.stdout, 0, 0, 2, ' ', 0)
-			fmt.Fprintln(tw, "SANDBOX ID\tNAME\tTEMPLATE\tSTATE\tCPU\tMEMORY\tSTARTED\tENDS")
+			// The CAPACITY column appears only when a listed sandbox is Tide,
+			// so the table is unchanged for scripts that read it by column.
+			anySpot := false
+			for _, s := range items {
+				anySpot = anySpot || api.Capacity(s.Metadata) == api.CapacitySpot
+			}
+			if anySpot {
+				fmt.Fprintln(tw, "SANDBOX ID\tNAME\tTEMPLATE\tSTATE\tCAPACITY\tCPU\tMEMORY\tSTARTED\tENDS")
+			} else {
+				fmt.Fprintln(tw, "SANDBOX ID\tNAME\tTEMPLATE\tSTATE\tCPU\tMEMORY\tSTARTED\tENDS")
+			}
 			for _, s := range items {
 				tmpl := s.TemplateID
 				if s.Alias != "" {
@@ -587,7 +688,11 @@ func newListCmd(a *app) *cobra.Command {
 				if label == "" {
 					label = "-"
 				}
-				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%d\t%d MiB\t%s\t%s\n", s.SandboxID, label, tmpl, s.State, s.CPUCount, s.MemoryMB,
+				capCol := ""
+				if anySpot {
+					capCol = capacityCell(s.Metadata) + "\t"
+				}
+				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s%d\t%d MiB\t%s\t%s\n", s.SandboxID, label, tmpl, s.State, capCol, s.CPUCount, s.MemoryMB,
 					s.StartedAt.Local().Format(time.DateTime), endsAt(s.EndAt, time.DateTime))
 			}
 			return tw.Flush()
@@ -631,6 +736,14 @@ func newInfoCmd(a *app) *cobra.Command {
 			fmt.Fprintf(tw, "State\t%s\n", v.State)
 			if v.Size != "" {
 				fmt.Fprintf(tw, "Size\t%s\n", v.Size)
+			}
+			// Only a Tide sandbox gets these rows, so the output for every
+			// other sandbox is unchanged for scripts that read it.
+			if v.Capacity == api.CapacitySpot {
+				fmt.Fprintf(tw, "Capacity\ttide\n")
+				if in := api.InterruptionOf(d.Metadata); in.Level != "" {
+					fmt.Fprintf(tw, "Interruption\t%s\n", describeInterruption(in))
+				}
 			}
 			fmt.Fprintf(tw, "CPU\t%d\n", v.CPUCount)
 			fmt.Fprintf(tw, "Memory\t%d MiB\n", v.MemoryMB)
@@ -868,7 +981,7 @@ func newRenameCmd(a *app) *cobra.Command {
 		Use:   "rename SANDBOX_ID [NAME]",
 		Short: "Name a sandbox, or remove its name",
 		Long: `Set a sandbox's name (PUT /v1/sandboxes/{id}/name). The name is shown
-beside the ID in list, info and the console, and is stored as the metadata
+beside the ID in list, info and the dashboard, and is stored as the metadata
 key "name", so create --name and list --name use the same value. The
 sandbox ID stays the identifier: every other command still takes the ID.
 

@@ -157,7 +157,7 @@ func (s *server) register(srv *mcp.Server) {
 	}, s.liveView)
 	addTool(srv, &mcp.Tool{
 		Name:        "list_templates",
-		Description: "List the organization's own templates (built with `anona-compute template build` or the E2B SDK's Template.build): name, template ID, build status (ready, building, waiting or error), CPU and memory. Pass a template name to create_sandbox to start a sandbox from it; the platform templates base, python, node, code-interpreter, desktop and agent-desktop are always available and are not listed.",
+		Description: "List the organization's own templates (built with `anona-compute template build` or the E2B SDK's Template.build): name, template ID, build status (ready, building, waiting or error), CPU and memory. Pass a template name to create_sandbox to start a sandbox from it; the platform templates base, python, node, code-interpreter, desktop, agent-desktop, android and android-headless are always available and are not listed.",
 		Annotations: annotate(readOnly, "List templates"),
 	}, s.listTemplates)
 	addTool(srv, &mcp.Tool{
@@ -224,8 +224,8 @@ func (s *server) registerWrite(srv *mcp.Server) {
 
 	addTool(srv, &mcp.Tool{
 		Name: "create_sandbox",
-		Description: "Create and start a new sandbox (a microVM) and return its sandbox_id. Templates: base (Ubuntu with bash, git, curl), python, node, code-interpreter, desktop (XFCE desktop for computer use), agent-desktop (the desktop plus the coding-agent CLIs), pi (the Pi coding agent, headless), or a custom template. " +
-			"size picks the vCPU, memory and disk (small, medium, large or xl); without it the sandbox runs at the template's own size. " +
+		Description: "Create and start a new sandbox (a microVM) and return its sandbox_id. Templates: base (Ubuntu with bash, git, curl), python, node, code-interpreter, desktop (XFCE desktop for computer use), agent-desktop (the desktop plus the coding-agent CLIs), android (the desktop plus an Android 15 device driven over adb or in a desktop window, size medium or larger), android-headless (an Android 15 device driven over adb, no desktop, with the coding-agent CLIs, size medium or larger), pi (the Pi coding agent, headless), or a custom template. " +
+			"size picks the vCPU, memory and disk (small, medium, large or xl); without it the sandbox runs at the smallest size that meets the template's minimum. " +
 			"timeout_seconds is the lifetime (default 300); -1 means no time limit (the sandbox runs until killed). idle_pause_minutes pauses it after that many idle minutes (0: never); omitted, the platform's default applies. Kill sandboxes you no longer need.",
 		Annotations: annotate(additive, "Create sandbox"),
 		InputSchema: schema[createIn](func(p map[string]*jsonschema.Schema) {
@@ -423,7 +423,7 @@ type viewOut struct {
 
 type createIn struct {
 	Template         string            `json:"template,omitempty" jsonschema:"template ID or alias (default base)"`
-	Size             string            `json:"size,omitempty" jsonschema:"sandbox size: small (1 vCPU, 2 GiB, 10 GiB disk), medium (2, 4 GiB, 20 GiB), large (4, 8 GiB, 40 GiB) or xl (8, 16 GiB, 80 GiB); default: the template's own size (on Free, the smallest size the template allows). A size below the template's minimum or above the plan's largest is refused"`
+	Size             string            `json:"size,omitempty" jsonschema:"sandbox size: small (1 vCPU, 2 GiB, 10 GiB disk), medium (2, 4 GiB, 20 GiB), large (4, 8 GiB, 40 GiB) or xl (8, 16 GiB, 80 GiB); default: the smallest size that meets the template's minimum (small for base, medium for desktop, agent-desktop and android). A size below the template's minimum or above the plan's largest is refused"`
 	TimeoutSeconds   *int32            `json:"timeout_seconds,omitempty" jsonschema:"lifetime in seconds (default 300); -1 for no time limit"`
 	Internet         *bool             `json:"internet,omitempty" jsonschema:"allow outbound internet access (default true)"`
 	AutoPause        bool              `json:"auto_pause,omitempty" jsonschema:"pause instead of kill when the lifetime runs out"`

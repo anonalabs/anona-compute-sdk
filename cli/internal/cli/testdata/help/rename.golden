@@ -1,5 +1,5 @@
 Set a sandbox's name (PUT /v1/sandboxes/{id}/name). The name is shown
-beside the ID in list, info and the console, and is stored as the metadata
+beside the ID in list, info and the dashboard, and is stored as the metadata
 key "name", so create --name and list --name use the same value. The
 sandbox ID stays the identifier: every other command still takes the ID.
 

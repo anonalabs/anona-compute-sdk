@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -61,7 +62,7 @@ exactly what you can. A viewer (or --read-only) gets the read-only tools only.`,
 			}
 			srv := mcpserver.New(cfg)
 			if httpAddr == "" {
-				err := srv.Run(a.ctx, &mcp.StdioTransport{})
+				err := mcpserver.RunStdio(a.ctx, srv, a.stdin, a.stdout)
 				if errors.Is(err, context.Canceled) {
 					return nil
 				}
@@ -93,7 +94,7 @@ func (a *app) mcpConfig(cl *api.Client, s config.Settings, readOnly bool) (mcpse
 			}
 			pc := a.proxyCommand()
 			conf := fmt.Sprintf("# anona-compute sandbox %s; certificate valid until %s\nHost %s\n  User %s\n  ProxyCommand %s\n  IdentityFile %s\n  CertificateFile %s\n  IdentitiesOnly yes\n  UserKnownHostsFile %s\n  StrictHostKeyChecking accept-new\n",
-				id, f.expiresAt, id, f.user, pc, f.key, f.cert, f.knownHosts)
+				id, f.expiresAt, id, f.user, pc, sshConfigQuote(f.key), sshConfigQuote(f.cert), sshConfigQuote(f.knownHosts))
 			var parts []string
 			for _, o := range f.options(pc) {
 				parts = append(parts, shellQuote(o))
@@ -148,6 +149,23 @@ func checkLoopbackAddr(addr string) error {
 	return nil
 }
 
+// loopbackOrigin reports whether an Origin header names a loopback page: http
+// or https on localhost, 127.0.0.0/8 or [::1], any port. Checking it stops a
+// web page, including one reached through DNS rebinding, from driving the
+// server; clients that are not browsers send no Origin at all.
+func loopbackOrigin(origin string) bool {
+	u, err := url.Parse(origin)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil || (u.Path != "" && u.Path != "/") {
+		return false
+	}
+	h := u.Hostname()
+	if strings.EqualFold(h, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(h)
+	return ip != nil && ip.IsLoopback()
+}
+
 func (a *app) serveMCPHTTP(srv *mcp.Server, addr string) error {
 	if err := checkLoopbackAddr(addr); err != nil {
 		return err
@@ -165,6 +183,10 @@ func (a *app) serveMCPHTTP(srv *mcp.Server, addr string) error {
 	want := []byte("Bearer " + token)
 	mux := http.NewServeMux()
 	mux.Handle("/mcp", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if o := r.Header.Get("Origin"); o != "" && !loopbackOrigin(o) {
+			http.Error(w, "cross-origin request refused: Origin must be a localhost origin", http.StatusForbidden)
+			return
+		}
 		if subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), want) != 1 {
 			w.Header().Set("WWW-Authenticate", `Bearer realm="anona-mcp"`)
 			http.Error(w, "missing or wrong bearer token", http.StatusUnauthorized)
