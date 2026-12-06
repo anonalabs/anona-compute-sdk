@@ -24,6 +24,20 @@ func TestDesktopNeedsDesktopTemplate(t *testing.T) {
 	if r := e.run("desktop", desk, "--mode", "novnc"); r.code != 0 || !strings.Contains(r.stdout, "6080-"+desk) {
 		t.Fatalf("desktop template: exit %d %q %q", r.code, r.stdout, r.stderr)
 	}
+	// android carries the desktop image (android-view mirrors onto it): no
+	// refusal and no warning.
+	android := e.srv.AddSandbox("android")
+	if r := e.run("desktop", android, "--mode", "novnc"); r.code != 0 || strings.Contains(r.stderr, "warning") {
+		t.Fatalf("android template: exit %d %q %q", r.code, r.stdout, r.stderr)
+	}
+	// android-headless has Android but no desktop: refused like base, for
+	// both a desktop and a DOM view.
+	headless := e.srv.AddSandbox("android-headless")
+	for _, args := range [][]string{{"desktop", headless, "--mode", "novnc"}, {"view", headless, "--mode", "dom"}} {
+		if r := e.run(args...); r.code != 2 || !strings.Contains(r.stderr, "android-headless template, which has no desktop") || r.stdout != "" {
+			t.Errorf("%v: exit %d stdout %q stderr %q", args, r.code, r.stdout, r.stderr)
+		}
+	}
 	// --force skips the check.
 	if r := e.run("desktop", base, "--mode", "novnc", "--force"); r.code != 0 {
 		t.Fatalf("--force: exit %d %q", r.code, r.stderr)
@@ -183,5 +197,24 @@ func TestCreateTimeoutNever(t *testing.T) {
 	}
 	if r := e.run("create", "--timeout", "forever"); r.code != 2 || !strings.Contains(r.stderr, `"never"`) {
 		t.Fatalf("create --timeout forever: exit %d %q", r.code, r.stderr)
+	}
+}
+
+// preview --private must not claim a port is private while the sandbox-level
+// allowPublicTraffic flag keeps every port open.
+func TestPreviewPrivateTellsTheTruthOnAPublicSandbox(t *testing.T) {
+	e := newEnv(t)
+	id := e.srv.AddSandbox("base")
+
+	r := e.must("preview", id, "8000", "--private")
+	if !strings.Contains(r.stdout, "is now private") {
+		t.Fatalf("private sandbox: %q", r.stdout)
+	}
+
+	e.srv.SetAllowPublic(id, true)
+	r = e.must("preview", id, "8000", "--private")
+	if strings.Contains(r.stdout, "is now private") || !strings.Contains(r.stdout, "STILL reachable by anyone") ||
+		!strings.Contains(r.stdout, "allowPublicTraffic") {
+		t.Fatalf("public sandbox: %q", r.stdout)
 	}
 }

@@ -2,6 +2,9 @@ package cli
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -19,6 +22,7 @@ import (
 	"golang.org/x/term"
 
 	"github.com/anonalabs/anona-compute-sdk/cli/internal/api"
+	"github.com/anonalabs/anona-compute-sdk/cli/internal/config"
 	"github.com/anonalabs/anona-compute-sdk/cli/internal/envd"
 	"github.com/anonalabs/anona-compute-sdk/cli/internal/relay"
 )
@@ -110,14 +114,28 @@ func (a *app) sshEnv() []string {
 	return env
 }
 
+// sshConfigQuote makes a path one ssh_config value. ssh also parses -o
+// Key=value with the config tokenizer, so this is needed for argv too: a
+// value with whitespace or a quote is wrapped in double quotes, with \ and "
+// escaped.
+func sshConfigQuote(s string) string {
+	if !strings.ContainsAny(s, " \t\"'\\") {
+		return s
+	}
+	return `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(s) + `"`
+}
+
 func (f *sshFiles) options(proxy string) []string {
 	return []string{
 		"-o", "ProxyCommand=" + proxy,
-		"-o", "IdentityFile=" + f.key,
-		"-o", "CertificateFile=" + f.cert,
+		"-o", "IdentityFile=" + sshConfigQuote(f.key),
+		"-o", "CertificateFile=" + sshConfigQuote(f.cert),
 		"-o", "IdentitiesOnly=yes",
-		"-o", "UserKnownHostsFile=" + f.knownHosts,
+		"-o", "UserKnownHostsFile=" + sshConfigQuote(f.knownHosts),
 		"-o", "StrictHostKeyChecking=accept-new",
+		// ssh logs "Permanently added ... to the list of known hosts" at INFO.
+		// Changed host keys are reported at ERROR, so they still show.
+		"-o", "LogLevel=ERROR",
 	}
 }
 
@@ -227,8 +245,8 @@ it again (or anona-compute ssh) to renew.`,
 						"certificate_file": f.cert, "known_hosts_file": f.knownHosts, "expires_at": f.expiresAt})
 					return nil
 				}
-				fmt.Fprintf(a.stdout, "# anona-compute sandbox %s; certificate valid until %s\nHost %s\n  User %s\n  ProxyCommand %s\n  IdentityFile %s\n  CertificateFile %s\n  IdentitiesOnly yes\n  UserKnownHostsFile %s\n  StrictHostKeyChecking accept-new\n",
-					id, f.expiresAt, id, f.user, a.proxyCommand(), f.key, f.cert, f.knownHosts)
+				fmt.Fprintf(a.stdout, "# anona-compute sandbox %s; certificate valid until %s\nHost %s\n  User %s\n  ProxyCommand %s\n  IdentityFile %s\n  CertificateFile %s\n  IdentitiesOnly yes\n  UserKnownHostsFile %s\n  StrictHostKeyChecking accept-new\n  LogLevel ERROR\n",
+					id, f.expiresAt, id, f.user, a.proxyCommand(), sshConfigQuote(f.key), sshConfigQuote(f.cert), sshConfigQuote(f.knownHosts))
 				return nil
 			}
 			sshArgs := append(f.options(a.proxyCommand()), f.user+"@"+id)
@@ -465,10 +483,10 @@ var viewModes = map[string]string{"dom": "dom", "terminal": "pty", "desktop": "d
 
 // desktopTemplates are the platform templates with a desktop (X display,
 // VNC and a browser): the only ones a desktop or DOM live view can show.
-var desktopTemplates = map[string]bool{"desktop": true, "agent-desktop": true}
+var desktopTemplates = map[string]bool{"desktop": true, "agent-desktop": true, "android": true}
 
 // noDesktopTemplates are the platform templates known to have none.
-var noDesktopTemplates = map[string]bool{"base": true, "python": true, "node": true, "code-interpreter": true, "coding-agent": true, "anona-runner": true, "pi": true}
+var noDesktopTemplates = map[string]bool{"base": true, "python": true, "node": true, "code-interpreter": true, "coding-agent": true, "anona-runner": true, "pi": true, "android-headless": true}
 
 // checkDesktop refuses (exit 2) a desktop or DOM view of a sandbox whose
 // template is a platform template without a desktop: the gateway would mint
@@ -563,7 +581,7 @@ agents), terminal (a new shell; needs --control) and desktop.`,
 }
 
 func newDesktopCmd(a *app) *cobra.Command {
-	var listen, mode string
+	var listen, mode, shot string
 	var viewOnly, force bool
 	c := &cobra.Command{
 		Use:   "desktop SANDBOX_ID",
@@ -575,7 +593,13 @@ func newDesktopCmd(a *app) *cobra.Command {
                                           local port for any VNC client; each client
                                           gets its own session through the relay
   anona-compute desktop ID --mode novnc           print the E2B-compatible noVNC URL on port
-                                          6080 (started by the e2b-desktop SDK)`,
+                                          6080 (started by the e2b-desktop SDK)
+  anona-compute desktop ID --screenshot FILE.png  save a PNG of the screen to FILE.png
+
+--screenshot starts the desktop first if nothing is running (Xvfb, XFCE and the
+VNC server behind the live view, the same as opening the live view does), so it
+works on a sandbox created from the CLI as well as one created by the
+e2b-desktop SDK. It works on the desktop, agent-desktop and android templates.`,
 		Args: exactArgs(1, "SANDBOX_ID"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			id := args[0]
@@ -585,6 +609,12 @@ func newDesktopCmd(a *app) *cobra.Command {
 			cl, s, err := a.client()
 			if err != nil {
 				return err
+			}
+			if shot != "" {
+				if listen != "" || mode == "novnc" {
+					return usageErr("--screenshot cannot be combined with --vnc or --mode novnc")
+				}
+				return a.desktopScreenshot(cl, s, id, shot, force)
 			}
 			if mode == "novnc" {
 				// A sandbox port lives at <port>-<id>.<domain> where domain is
@@ -638,7 +668,88 @@ func newDesktopCmd(a *app) *cobra.Command {
 	c.Flags().StringVar(&mode, "mode", "live", "live (Anona relay) or novnc (E2B noVNC URL)")
 	c.Flags().BoolVar(&viewOnly, "view-only", false, "with --vnc: view scope (the sandbox serves a view-only VNC server)")
 	c.Flags().BoolVar(&force, "force", false, "go ahead even if the sandbox's template has no desktop")
+	c.Flags().StringVar(&shot, "screenshot", "", "save a PNG screenshot of the desktop to this file (starts the desktop if needed)")
 	return c
+}
+
+// screenshotScript runs in the sandbox as root. It starts the desktop with the
+// image's own idempotent ensure-desktop (a no-op when the e2b-desktop SDK or an
+// earlier call already did), waits a moment for XFCE to paint when it had to
+// start Xvfb, then captures the display as the sandbox user into $1.
+const screenshotScript = `set -e
+disp=:0
+shot=$1
+command -v scrot >/dev/null || { echo "scrot is not installed: screenshots need the desktop, agent-desktop or android template" >&2; exit 3; }
+as_user() { runuser -u user -- env HOME=/home/user DISPLAY=$disp "$@"; }
+fresh=0
+as_user xdpyinfo >/dev/null 2>&1 || fresh=1
+if [ -x /usr/local/lib/anona/ensure-desktop ]; then
+  mkdir -p /run/anona
+  /usr/local/lib/anona/ensure-desktop || { echo "could not start the desktop" >&2; exit 4; }
+fi
+as_user xdpyinfo >/dev/null 2>&1 || { echo "no X display $disp in this sandbox" >&2; exit 4; }
+[ "$fresh" = 0 ] || sleep 3
+as_user scrot -o "$shot"
+`
+
+// desktopScreenshot saves a PNG of the sandbox's desktop to out.
+func (a *app) desktopScreenshot(cl *api.Client, s config.Settings, id, out string, force bool) error {
+	d, err := cl.GetSandbox(a.ctx, id)
+	if err != nil {
+		return err
+	}
+	if !force {
+		if err := a.checkDesktopDetail(d, id, "screenshot"); err != nil {
+			return err
+		}
+	}
+	if d.State == "paused" {
+		return fmt.Errorf("sandbox %s is paused; run `anona-compute resume %s` first", id, id)
+	}
+	var rnd [6]byte
+	_, _ = rand.Read(rnd[:])
+	remote := "/tmp/anona-shot-" + hex.EncodeToString(rnd[:]) + ".png"
+	ec := a.envdClient(s, id, d.EnvdAccessToken, d.EnvdVersion, d.Domain, "root")
+	// The script prints nothing on success; discard stdout so --json stays one object.
+	quiet := func(cmd string, timeout time.Duration) (int, error) {
+		saved := a.stdout
+		a.stdout = io.Discard
+		defer func() { a.stdout = saved }()
+		return a.runRemote(ec, cmd, &execOpts{noExitEvent: true, timeout: timeout})
+	}
+	code, err := quiet("bash -c "+shellQuote(screenshotScript)+" _ "+shellQuote(remote), 90*time.Second)
+	if err != nil {
+		return err
+	}
+	if code != 0 {
+		return fmt.Errorf("screenshot failed in the sandbox (exit %d)", code)
+	}
+	png, err := ec.ReadFile(a.ctx, remote, 64<<20)
+	_, _ = quiet("rm -f "+shellQuote(remote), 10*time.Second)
+	if err != nil {
+		return fmt.Errorf("read the screenshot: %w", err)
+	}
+	w, h, ok := pngSize(png)
+	if !ok {
+		return errors.New("the sandbox produced a file that is not a PNG")
+	}
+	if err := os.WriteFile(out, png, 0o644); err != nil {
+		return err
+	}
+	if a.json() {
+		a.emit(map[string]any{"path": out, "bytes": len(png), "width": w, "height": h})
+	} else {
+		fmt.Fprintf(a.stdout, "%s (%d bytes, %dx%d)\n", out, len(png), w, h)
+	}
+	return nil
+}
+
+// pngSize reads the dimensions from a PNG's IHDR chunk.
+func pngSize(b []byte) (w, h int, ok bool) {
+	if len(b) < 24 || string(b[:8]) != "\x89PNG\r\n\x1a\n" || string(b[12:16]) != "IHDR" {
+		return 0, 0, false
+	}
+	return int(binary.BigEndian.Uint32(b[16:20])), int(binary.BigEndian.Uint32(b[20:24])), true
 }
 
 // serveVNC bridges local RFB clients to the sandbox's desktop channel.

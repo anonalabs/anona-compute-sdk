@@ -148,8 +148,10 @@ const DefaultCapacityWait = 10 * time.Minute
 // capacityCodes are the error codes the gateway sends with a 503 when the
 // request will succeed once capacity arrives: no host has room yet (a pool
 // host may be launching), the sandbox server is waking from its idle stop,
-// or the template is being prepared at the size asked for (about half a
-// minute, the first time). Only these get the long wait; any other retryable
+// the template is being prepared at the size asked for (about half a minute,
+// the first time), or Tide capacity is being added for a Tide create
+// (spot_capacity_pending: a Spot host is bought and warmed, minutes like any
+// other host). Only these get the long wait; any other retryable
 // error keeps the short budget. sandbox_engine_unavailable is left out on
 // purpose: it is also the answer for a server that is stopped and that this
 // request does not wake, which waiting does not change.
@@ -157,6 +159,7 @@ var capacityCodes = map[string]bool{
 	"sandbox_capacity_unavailable": true,
 	"sandbox_engine_starting":      true,
 	"sandbox_size_preparing":       true,
+	"spot_capacity_pending":        true,
 }
 
 // isCapacityWait reports a response the gateway marked retryable because
@@ -554,14 +557,24 @@ func (c *Client) KillSandbox(ctx context.Context, id string) error {
 }
 
 // PauseSandbox calls POST /sandboxes/{sandboxID}/pause with
-// SandboxPauseRequest{memory}. It returns alreadyPaused=true on 409, which
-// the E2B SDK also treats as "already paused".
+// SandboxPauseRequest{memory}. It returns alreadyPaused=true on a 409 only
+// when the sandbox really is paused.
+//
+// The E2B SDK reads every 409 as "already paused", but the gateway also
+// answers 409 for a pause it refused: spot_not_pausable (a Tide sandbox),
+// sandbox_pausing, a sandbox in another state, an operation in progress. A
+// 409 with an error_code is such a refusal and is returned as the error. The
+// gateway's "already paused" answer carries no error_code, but neither do a
+// few refusals, so a 409 without one is confirmed by reading the sandbox's
+// state.
 func (c *Client) PauseSandbox(ctx context.Context, id string, memory bool) (alreadyPaused bool, err error) {
 	ctx = lifecycleCall(ctx)
 	body := map[string]bool{"memory": memory}
 	_, err = c.doReplayable(ctx, http.MethodPost, sandboxPath(id, "/pause"), nil, body, nil, http.StatusNoContent)
-	if StatusOf(err) == http.StatusConflict {
-		return true, nil
+	if StatusOf(err) == http.StatusConflict && CodeOf(err) == "" {
+		if d, gerr := c.GetSandbox(ctx, id); gerr == nil && d.State == "paused" {
+			return true, nil
+		}
 	}
 	return false, err
 }

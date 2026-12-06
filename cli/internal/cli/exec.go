@@ -41,7 +41,7 @@ func (o *execOpts) register(c *cobra.Command, standalone bool) {
 	f.BoolVarP(&o.stdin, "stdin", "i", false, "send this terminal's stdin to the command (closed at EOF)")
 	if standalone {
 		f.StringArrayVarP(&o.envs, "env", "e", nil, "environment variable KEY=VALUE for the command (repeatable)")
-		f.BoolVarP(&o.background, "background", "b", false, "start the command, print its PID and return; read its output later with anona-compute output")
+		f.BoolVarP(&o.background, "background", "b", false, "start the command, print its PID and return once it has started (it does not wait for the command or its output); read its output later with anona-compute output")
 	}
 	f.DurationVar(&o.timeout, "cmd-timeout", 0, "stop waiting for the command after this long (0 = no limit)")
 }
@@ -50,8 +50,10 @@ func (o *execOpts) register(c *cobra.Command, standalone bool) {
 // was not given: without it the command's stdin is empty.
 const stdinIgnoredWarning = "anona-compute: warning: stdin is not sent to the command without -i/--stdin; it reads an empty stdin\n"
 
-// stdinMayHaveData reports whether r is a pipe or a regular file: a
-// terminal or /dev/null (both character devices) are not worth a warning.
+// stdinMayHaveData reports whether r holds data that was not sent: unread
+// bytes in a regular file, or bytes already queued in a pipe or socket. A
+// terminal, /dev/null, an empty file, or a pipe with nothing queued (closed
+// or still empty) is not worth a warning.
 func stdinMayHaveData(r io.Reader) bool {
 	f, ok := r.(*os.File)
 	if !ok || f == nil {
@@ -66,9 +68,16 @@ func stdinMayHaveData(r io.Reader) bool {
 		return false
 	}
 	if m.IsRegular() {
-		return fi.Size() > 0
+		pos, err := f.Seek(0, io.SeekCurrent)
+		if err != nil {
+			return fi.Size() > 0
+		}
+		return fi.Size() > pos
 	}
-	return m&os.ModeNamedPipe != 0 || m&os.ModeSocket != 0
+	if m&os.ModeNamedPipe != 0 || m&os.ModeSocket != 0 {
+		return pipeHasData(f)
+	}
+	return false
 }
 
 // pumpStdin streams the CLI's stdin to the remote process in order (one
@@ -286,10 +295,12 @@ stdin is streamed to it and closed at EOF:
 
   tar -cz src | anona-compute exec -i ID -- 'tar -xz -C /home/user'
 
--b/--background starts the command and prints its PID. Its stdout and
-stderr are kept in the sandbox (under /tmp/anona-compute-bg); read them with
-anona-compute output ID PID (-f to follow) and list processes with
-anona-compute ps ID.
+-b/--background starts the command, prints its PID and returns as soon as the
+command has started. It does not wait for the command to finish or for its
+output to end, and the command's stdin and stdout/stderr are detached from
+this terminal. Its stdout and stderr are kept in the sandbox (under
+/tmp/anona-compute-bg); read them with anona-compute output ID PID (-f to
+follow) and list processes with anona-compute ps ID.
 
 With --json, output is one object per line: {"type":"stdout"|"stderr","data":...}
 and finally {"type":"exit","exit_code":N}.

@@ -3,7 +3,10 @@ package cli_test
 import (
 	"bytes"
 	"crypto/sha256"
+	"io"
+	"os"
 	"os/exec"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -43,7 +46,29 @@ func TestExecStdin(t *testing.T) {
 func TestExecStdinIgnoredWarns(t *testing.T) {
 	e := newEnv(t)
 	id := e.srv.AddSandbox("base")
-	r := e.runIn("some input\n", "exec", id, "--", "cat; echo done")
+	// A regular file with unread bytes: deterministic, unlike a pipe that
+	// os/exec fills from a goroutine after the CLI may already have looked.
+	in, err := os.CreateTemp(t.TempDir(), "stdin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer in.Close()
+	if _, err := in.WriteString("some input\n"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := in.Seek(0, io.SeekStart); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(binPath, "exec", id, "--", "cat; echo done")
+	cmd.Env = e.environ()
+	cmd.Stdin = in
+	var so, se bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &so, &se
+	r := result{code: 0}
+	if err := cmd.Run(); err != nil {
+		r.code = cmd.ProcessState.ExitCode()
+	}
+	r.stdout, r.stderr = so.String(), se.String()
 	if r.code != 0 || r.stdout != "done\n" {
 		t.Fatalf("exit %d stdout %q stderr %q", r.code, r.stdout, r.stderr)
 	}
@@ -58,6 +83,90 @@ func TestExecStdinIgnoredWarns(t *testing.T) {
 	}
 	if r := e.runIn("x", "exec", "-b", "-i", id, "--", "true"); r.code != 125 || !strings.Contains(r.stderr, "--stdin cannot be used with --background") {
 		t.Fatalf("-b -i: exit %d %q", r.code, r.stderr)
+	}
+}
+
+// The warning means "data was waiting and was not sent". Empty or closed
+// stdin must stay quiet, as must a pipe that is open but has nothing queued.
+func TestExecStdinWarningNeedsWaitingData(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("pipeHasData cannot see queued bytes on Windows")
+	}
+	e := newEnv(t)
+	id := e.srv.AddSandbox("base")
+	run := func(stdin *os.File) string {
+		t.Helper()
+		cmd := exec.Command(binPath, "exec", id, "--", "true")
+		cmd.Env = e.environ()
+		cmd.Stdin = stdin
+		var se bytes.Buffer
+		cmd.Stderr = &se
+		if err := cmd.Run(); err != nil {
+			t.Fatalf("exec: %v: %s", err, se.String())
+		}
+		return se.String()
+	}
+
+	empty, err := os.CreateTemp(t.TempDir(), "empty")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer empty.Close()
+	if s := run(empty); strings.Contains(s, "warning") {
+		t.Fatalf("empty file warned: %q", s)
+	}
+
+	// Pipe with its writer closed and nothing written.
+	pr, pw, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pw.Close()
+	if s := run(pr); strings.Contains(s, "warning") {
+		t.Fatalf("closed empty pipe warned: %q", s)
+	}
+	pr.Close()
+
+	// Pipe still open, nothing queued yet.
+	pr, pw, err = os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pw.Close()
+	if s := run(pr); strings.Contains(s, "warning") {
+		t.Fatalf("open empty pipe warned: %q", s)
+	}
+	pr.Close()
+
+	// Pipe with bytes queued and not read: this is the case to warn about.
+	pr, pw, err = os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pr.Close()
+	if _, err := pw.WriteString("queued\n"); err != nil {
+		t.Fatal(err)
+	}
+	defer pw.Close()
+	if s := run(pr); !strings.Contains(s, "stdin is not sent") {
+		t.Fatalf("queued pipe data did not warn: %q", s)
+	}
+}
+
+// exec -b returns once the command has started. It must not wait for the
+// command (or its output) to finish, so a command that runs for 8 s returns
+// long before that.
+func TestExecBackgroundReturnsWhileRunning(t *testing.T) {
+	e := newEnv(t)
+	e.extra["ANONA_COMPUTE_TEST_BG_DIR"] = t.TempDir()
+	id := e.srv.AddSandbox("base")
+	start := time.Now()
+	r := e.must("exec", id, "-b", "--", "sleep 8; echo late")
+	if el := time.Since(start); el > 6*time.Second {
+		t.Fatalf("exec -b waited %v for an 8 s command", el)
+	}
+	if _, err := strconv.Atoi(strings.TrimSpace(r.stdout)); err != nil {
+		t.Fatalf("background stdout %q", r.stdout)
 	}
 }
 

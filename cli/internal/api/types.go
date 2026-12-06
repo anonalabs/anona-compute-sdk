@@ -47,7 +47,8 @@ type SandboxDetail struct {
 	MemoryMB            int32     `json:"memoryMB"`
 	DiskSizeMB          int32     `json:"diskSizeMB"`
 	// Size is the size the sandbox was created at (small, medium, large,
-	// xl); empty when it runs at its template's own size.
+	// xl); empty for a sandbox that runs at its template's own size (one
+	// created before every create got a size).
 	Size     string            `json:"size,omitempty"`
 	Metadata map[string]string `json:"metadata,omitempty"`
 	State    string            `json:"state"`
@@ -85,8 +86,11 @@ type NewSandboxV2 struct {
 	// validates it.
 	Network json.RawMessage `json:"network,omitempty"`
 	// Size is an Anona extension: small, medium, large or xl. Empty runs the
-	// sandbox at its template's own size.
+	// sandbox at the smallest size its template allows.
 	Size string `json:"size,omitempty"`
+	// Capacity is an Anona extension: "spot" (Tide) or "on-demand"
+	// (Standard); "tide" and "standard" are accepted too. Empty is Standard.
+	Capacity string `json:"capacity,omitempty"`
 }
 
 // AutoPause is the create body's "autoPause". The gateway accepts two shapes

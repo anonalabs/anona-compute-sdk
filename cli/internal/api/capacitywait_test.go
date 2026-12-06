@@ -157,6 +157,34 @@ func TestCreateWaitsForSizePreparing(t *testing.T) {
 	}
 }
 
+// A Tide create waits while Tide capacity is added (spot_capacity_pending):
+// a Spot host is bought and warmed, minutes like any other host, so it gets
+// the long wait, at the server's Retry-After. Without it `create --capacity
+// tide` gave up after the short retry budget.
+func TestCreateWaitsForTideCapacity(t *testing.T) {
+	var requests int32
+	srv := capacityServer(t, 5, "spot_capacity_pending", "true", &requests)
+	var waits []time.Duration
+	sleep := func(_ context.Context, d time.Duration) error { waits = append(waits, d); return nil }
+	var codes []string
+	c := &Client{BaseURL: srv.URL, HTTP: srv.Client(), sleep: sleep, now: steppingClock(30 * time.Second),
+		OnCapacityWait: func(code string, _, _ time.Duration) { codes = append(codes, code) }}
+	if _, err := c.CreateSandbox(context.Background(), NewSandboxV2{}); err != nil {
+		t.Fatalf("CreateSandbox: %v", err)
+	}
+	if got := atomic.LoadInt32(&requests); got != 6 {
+		t.Errorf("requests = %d, want 6", got)
+	}
+	if len(codes) != 5 || codes[0] != "spot_capacity_pending" {
+		t.Errorf("capacity waits %v, want five for spot_capacity_pending", codes)
+	}
+	for _, d := range waits {
+		if d < 27*time.Second || d > 30*time.Second {
+			t.Errorf("wait %v, want Retry-After 30s less up to 10%% jitter", d)
+		}
+	}
+}
+
 // Should-Retry: false is final even with a capacity code.
 func TestCapacityCodeWithShouldRetryFalseIsNotRetried(t *testing.T) {
 	var requests int32

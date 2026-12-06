@@ -2,7 +2,11 @@ Print a shareable link to one port of a sandbox, for example a dev server on 300
 
 Anyone with the link can open that port in a browser until it expires (--ttl,
 default 1h, at most 24h): the sandbox edge exchanges it for a cookie scoped to
-that port's host. Other ports and envd stay private.
+that port's host. Other ports and envd stay private, unless the sandbox allows
+public traffic: on paid plans a new sandbox does, and then every port is open to
+anyone and --private on one port does not close it (the command says so). Create
+the sandbox with --network-file holding {"allowPublicTraffic": false} to keep
+ports private.
 
   anona-compute preview <id> 3000
   anona-compute preview <id> 3000 --ttl 15m

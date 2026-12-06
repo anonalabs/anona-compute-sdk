@@ -7,10 +7,12 @@ stdin is streamed to it and closed at EOF:
 
   tar -cz src | anona-compute exec -i ID -- 'tar -xz -C /home/user'
 
--b/--background starts the command and prints its PID. Its stdout and
-stderr are kept in the sandbox (under /tmp/anona-compute-bg); read them with
-anona-compute output ID PID (-f to follow) and list processes with
-anona-compute ps ID.
+-b/--background starts the command, prints its PID and returns as soon as the
+command has started. It does not wait for the command to finish or for its
+output to end, and the command's stdin and stdout/stderr are detached from
+this terminal. Its stdout and stderr are kept in the sandbox (under
+/tmp/anona-compute-bg); read them with anona-compute output ID PID (-f to
+follow) and list processes with anona-compute ps ID.
 
 With --json, output is one object per line: {"type":"stdout"|"stderr","data":...}
 and finally {"type":"exit","exit_code":N}.
@@ -34,7 +36,7 @@ Aliases:
   exec, ex
 
 Flags:
-  -b, --background             start the command, print its PID and return; read its output later with anona-compute output
+  -b, --background             start the command, print its PID and return once it has started (it does not wait for the command or its output); read its output later with anona-compute output
       --cmd-timeout duration   stop waiting for the command after this long (0 = no limit)
   -w, --cwd string             working directory
   -e, --env stringArray        environment variable KEY=VALUE for the command (repeatable)
