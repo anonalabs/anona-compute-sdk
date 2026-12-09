@@ -35,6 +35,7 @@ Usage:
   anona-compute [command]
 
 Available Commands:
+  ask-help    Ask a person for help, and wait until they are done
   config      Read and write profile settings
   connect     Open an interactive shell in a sandbox
   create      Create sandboxes
@@ -53,14 +54,16 @@ Available Commands:
   logout      Sign out: revoke the CLI session on the dashboard and remove local credentials
   logs        Show sandbox logs
   mcp         Run an MCP server so AI agents can use Anona Compute
+  network     Show or change a running sandbox's network policy
   output      Print the output of a command started with exec --background
   pause       Pause a sandbox
   preview     Share a sandbox port with a signed preview link
   ps          List the processes running in a sandbox
   push        Push a git working tree into a sandbox (not available yet)
-  recover     Recover a sandbox from its last snapshot (not available yet)
+  recover     Roll a sandbox back to its last snapshot, keeping its ID
   rename      Name a sandbox, or remove its name
   resume      Resume a paused sandbox
+  rollback    Roll a running sandbox back to one of its snapshots, keeping its ID
   run         Create a sandbox, run one command, then delete the sandbox
   sandbox     Sandbox commands (same as the top-level create, list, info, ...)
   scp         Copy files to or from a sandbox over SSH

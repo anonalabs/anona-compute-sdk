@@ -217,3 +217,56 @@ func TestRunnersHiddenUnlessEnabled(t *testing.T) {
 		t.Fatalf("root help omits runners with ANONA_ENABLE_RUNNERS=1:\n%s", out)
 	}
 }
+
+func TestRunnersTideJob(t *testing.T) {
+	js := func(w http.ResponseWriter, code int, v any) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(code)
+		json.NewEncoder(w).Encode(v)
+	}
+	mux := http.NewServeMux()
+	job := map[string]any{"id": "job-2", "repo": "acme/api", "workflow": "ci", "jobName": "test", "label": "anona-tide-small",
+		"size": "small", "status": "completed", "reason": "", "sandboxId": "", "queuedAt": "2026-11-21T10:00:00Z",
+		"startedAt": "2026-11-21T10:00:05Z", "finishedAt": "2026-11-21T10:02:35Z", "conclusion": "failure",
+		"githubUrl": "https://github.com/acme/api/actions/runs/1/job/3", "capacity": "spot", "interrupted": true,
+		"rerun": map[string]any{"status": "error", "at": "2026-11-21T10:05:00Z", "reason": "the GitHub App installation has not accepted Actions write"}}
+	mux.HandleFunc("GET /v1/runners/jobs", func(w http.ResponseWriter, r *http.Request) {
+		js(w, 200, map[string]any{"jobs": []map[string]any{job}})
+	})
+	mux.HandleFunc("GET /v1/runners/jobs/{id}", func(w http.ResponseWriter, r *http.Request) { js(w, 200, job) })
+	hs := httptest.NewServer(mux)
+	t.Cleanup(hs.Close)
+	e := newEnv(t)
+	e.url = hs.URL
+	r := e.must("runners", "jobs")
+	if !strings.Contains(r.stdout, "small (tide)") || !strings.Contains(r.stdout, "completed (interrupted)") {
+		t.Fatalf("jobs:\n%s", r.stdout)
+	}
+	r = e.must("runners", "job", "job-2")
+	for _, want := range []string{"capacity:", "tide", "interrupted:", "rerun:", "error: the GitHub App installation has not accepted Actions write"} {
+		if !strings.Contains(r.stdout, want) {
+			t.Errorf("job output misses %q:\n%s", want, r.stdout)
+		}
+	}
+	r = e.must("runners", "job", "job-2", "--json")
+	var out map[string]any
+	if err := json.Unmarshal([]byte(r.stdout), &out); err != nil || out["capacity"] != "spot" || out["interrupted"] != true {
+		t.Fatalf("%v: %s", err, r.stdout)
+	}
+	if rr, _ := out["rerun"].(map[string]any); rr["status"] != "error" {
+		t.Fatalf("rerun %v", out["rerun"])
+	}
+}
+
+func TestRunnersStatusOffersTide(t *testing.T) {
+	e, _ := newRunnersEnv(t, "small", "medium", "large", "xl")
+	r := e.must("runners", "status")
+	for _, want := range []string{"runs-on: anona-tide-small", "runs-on: anona-tide-large", "runs-on: anona-xl"} {
+		if !strings.Contains(r.stdout, want) {
+			t.Errorf("misses %q:\n%s", want, r.stdout)
+		}
+	}
+	if strings.Contains(r.stdout, "anona-tide-xl") {
+		t.Errorf("offers Tide XL:\n%s", r.stdout)
+	}
+}

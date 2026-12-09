@@ -200,7 +200,7 @@ Tools:
 | `start_process`, `read_process_output`, `kill_process` | background processes; output read by offset, optional wait |
 | `read_file`, `write_file`, `list_files` | text or base64 content, directory listings |
 | `get_live_view_url` | short-lived view (or control) link for desktop, dom or terminal |
-| `get_sandbox_logs` | the sandbox's process and envd log, newest last; `level` and `search` filters, `limit` |
+| `get_sandbox_logs` | what the API did to the sandbox, recorded outside it, newest last; `source` `sandbox` or `all` adds the sandbox's own log (untrusted); `level` and `search` filters, `limit` |
 | `get_sandbox_metrics` | latest CPU, memory and disk sample from inside the sandbox, plus kept samples |
 | `get_preview_url` | shareable link to one port of a running sandbox, until `ttl_seconds` (default 3600, max 86400) |
 | `get_usage` | usage and cost for a billing period (meters, totals, projection, top sandboxes) |

@@ -186,7 +186,7 @@ func TestExecBackgroundOutput(t *testing.T) {
 	e.extra["ANONA_COMPUTE_TEST_BG_DIR"] = t.TempDir()
 	id := e.srv.AddSandbox("base")
 
-	r := e.must("exec", id, "-b", "--", "echo out1; echo err1 >&2; sleep 0.6; echo out2; exit 3")
+	r := e.must("exec", id, "-b", "--", "echo out1; echo err1 >&2; sleep 3; echo out2; exit 3")
 	pid := strings.TrimSpace(r.stdout)
 	if _, err := strconv.Atoi(pid); err != nil {
 		t.Fatalf("background stdout %q", r.stdout)
@@ -198,7 +198,7 @@ func TestExecBackgroundOutput(t *testing.T) {
 	// While it runs: ps shows it, output shows what it wrote so far.
 	time.Sleep(150 * time.Millisecond)
 	ps := e.must("ps", id)
-	if !strings.Contains(ps.stdout, pid) || !strings.Contains(ps.stdout, "saved") || !strings.Contains(ps.stdout, "sleep 0.6") || strings.Contains(ps.stdout, "anona-compute background") {
+	if !strings.Contains(ps.stdout, pid) || !strings.Contains(ps.stdout, "saved") || !strings.Contains(ps.stdout, "sleep 3") || strings.Contains(ps.stdout, "anona-compute background") {
 		t.Fatalf("ps: %q", ps.stdout)
 	}
 	psJSON := jsonList(t, e.must("ps", id, "--json").stdout)

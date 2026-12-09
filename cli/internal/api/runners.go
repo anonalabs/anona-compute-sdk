@@ -43,6 +43,22 @@ type RunnerJob struct {
 	FinishedAt *time.Time `json:"finishedAt"`
 	Conclusion string     `json:"conclusion"`
 	GithubURL  string     `json:"githubUrl"`
+	// Capacity is "spot" for a Tide runner (runs-on: anona-tide-<size>),
+	// else "on-demand".
+	Capacity string `json:"capacity"`
+	// Interrupted: the job failed because its Tide runner lost its capacity.
+	Interrupted bool `json:"interrupted"`
+	// Rerun is an interrupted job's automatic re-run, nil when none.
+	Rerun *RunnerRerun `json:"rerun"`
+}
+
+// RunnerRerun is an interrupted Tide job's automatic re-run: Status pending
+// (until the workflow run completes), requested, skipped, expired or error,
+// with Reason for the last three.
+type RunnerRerun struct {
+	Status string     `json:"status"`
+	At     *time.Time `json:"at"`
+	Reason string     `json:"reason,omitempty"`
 }
 
 func (c *Client) ListRunnerInstallations(ctx context.Context) (*RunnerInstallations, error) {

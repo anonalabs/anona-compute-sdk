@@ -174,7 +174,6 @@ var notBuilt = []notBuiltSpec{
 	// rest (vCPU at once, keys, templates, paused sandboxes, rates per minute).
 	{"limits", "Show plan limits and usage", "an endpoint that returns every plan limit; `anona-compute usage --billing` prints the four GET /v1/billing has, and https://compute.anonalabs.com/docs/concepts/limits lists them all"},
 	{"push", "Push a git working tree into a sandbox", "file upload through envd"},
-	{"recover", "Recover a sandbox from its last snapshot", "snapshot recovery in the API"},
 }
 
 // newKeysCmd points at the dashboard: API keys are created and revoked there,

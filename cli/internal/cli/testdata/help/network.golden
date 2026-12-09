@@ -1,0 +1,40 @@
+With no flags, print the network policy the sandbox runs with now.
+
+With flags, replace it (PUT /sandboxes/{id}/network):
+
+  anona-compute network <id>
+  anona-compute network <id> --no-internet --allow-out pypi.org
+  anona-compute network <id> --internet --deny-out 10.0.0.0/8
+  anona-compute network <id> --network-file policy.json
+
+An update replaces the whole policy: whatever the flags leave out is cleared,
+including header rules a vault binding added, unless the new policy repeats
+them. The one exception is the internet setting: without --internet or
+--no-internet the sandbox keeps its current one. --network-file is a flat JSON
+document (allowOut, denyOut, allow_internet_access, rules) and cannot be
+combined with the other flags.
+
+Opening the network wider than it is now (internet on, a new allowed host, a
+dropped deny entry) needs an API key with the sandboxes:network scope, or a
+dashboard login; narrowing needs only access to the sandbox. A team that has
+made its network settings a ceiling also refuses a policy past them.
+
+Usage:
+  anona-compute network SANDBOX_ID [flags]
+
+Flags:
+      --allow-out stringArray   host the sandbox may reach (repeatable); with --no-internet this is the allow-list
+      --deny-out stringArray    IPv4 address or CIDR the sandbox may not reach (repeatable)
+  -h, --help                    help for network
+      --internet                give the sandbox internet access
+      --network-file string     JSON network policy ("-" reads stdin); replaces the flags above
+      --no-internet             take the sandbox's internet access away
+
+Global Flags:
+      --api-key string             API key (env ANONA_COMPUTE_API_KEY, ANONA_API_KEY, E2B_API_KEY)
+      --api-url string             API URL (env ANONA_COMPUTE_API_URL, E2B_API_URL; default https://api.<E2B_DOMAIN>)
+      --json                       JSON output on stdout (same as -o json)
+  -o, --output string              output format: text or json (default "text")
+      --profile string             config profile to use (env ANONA_COMPUTE_PROFILE; default "default")
+      --request-timeout duration   timeout for each non-streaming request, 0 = none (create, pause, resume and fork: 3m0s unless set; streams and uploads are never cut off) (default 1m0s)
+  -v, --verbose                    verbose output on stderr

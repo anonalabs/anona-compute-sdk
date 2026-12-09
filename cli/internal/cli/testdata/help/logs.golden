@@ -1,5 +1,12 @@
 Show sandbox logs (GET /v2/sandboxes/{id}/logs), oldest first.
 
+By default the log is the platform's own record of what was done to the sandbox
+through the API (commands started, their exit codes, files read and written),
+kept outside the sandbox where nothing inside it can change it. --source sandbox
+shows the sandbox's own log instead (what its processes printed), and --source
+all shows both; those lines are marked [sandbox] because code inside the
+sandbox can edit or forge them.
+
 --follow keeps polling for new lines until the sandbox ends or you press
 Ctrl-C (exit 0).
 
@@ -12,6 +19,7 @@ Flags:
       --level string    minimum level: debug, info, warn or error
       --search string   only lines containing this text (case-sensitive)
       --since string    only lines newer than this (e.g. 10m, 1h)
+      --source string   platform (default: what the API did, recorded outside the sandbox), sandbox (the sandbox's own log, untrusted) or all
 
 Global Flags:
       --api-key string             API key (env ANONA_COMPUTE_API_KEY, ANONA_API_KEY, E2B_API_KEY)

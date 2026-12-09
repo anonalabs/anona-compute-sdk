@@ -1,4 +1,4 @@
-Show one runner job (GET /v1/runners/jobs/{id}), including the sandbox it ran in and its GitHub URL.
+Show one runner job (GET /v1/runners/jobs/{id}), including the sandbox it ran in, its GitHub URL, its capacity (standard or tide) and, for a job interrupted on Tide, its automatic re-run.
 
 Usage:
   anona-compute runners job <id> [flags]

@@ -81,3 +81,23 @@ func (c *Client) DeleteSnapshot(ctx context.Context, ref string) error {
 	_, err := c.do(ctx, http.MethodDelete, "/v1/snapshots/"+url.PathEscape(ref), nil, nil, nil, http.StatusNoContent)
 	return err
 }
+
+// RollbackResult is POST /sandboxes/{id}/rollback's answer.
+type RollbackResult struct {
+	SandboxID  string `json:"sandboxID"`
+	SnapshotID string `json:"snapshotID"`
+	Status     string `json:"status"`
+}
+
+// Rollback calls POST /sandboxes/{sandboxID}/rollback: the sandbox, keeping
+// its ID, goes back to snapshot (an ID or name) taken of it. Not retried once
+// sent, like a snapshot: it replaces what the sandbox holds.
+func (c *Client) Rollback(ctx context.Context, sandboxID, snapshot string) (*RollbackResult, error) {
+	ctx = lifecycleCall(ctx)
+	var out RollbackResult
+	if _, err := c.do(ctx, http.MethodPost, sandboxPath(sandboxID, "/rollback"), nil,
+		map[string]string{"snapshotID": snapshot}, &out, http.StatusOK); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}

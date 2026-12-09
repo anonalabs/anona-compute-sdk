@@ -15,10 +15,11 @@ func TestHelpGolden(t *testing.T) {
 		{"login"}, {"logout"}, {"create"}, {"list"}, {"info"}, {"delete"}, {"kill"}, {"pause"}, {"resume"},
 		{"timeout"}, {"rename"}, {"fork"}, {"exec"}, {"run"}, {"logs"},
 		{"whoami"}, {"keys"}, {"connect"}, {"ssh"}, {"scp"}, {"view"}, {"desktop"}, {"template"}, {"template", "build"},
-		{"limits"}, {"push"}, {"recover"}, {"mcp"}, {"sandbox"}, {"doctor"}, {"output"}, {"ps"}, {"usage"}, {"preview"},
+		{"limits"}, {"push"}, {"recover"}, {"rollback"}, {"mcp"}, {"sandbox"}, {"doctor"}, {"output"}, {"ps"}, {"usage"}, {"preview"}, {"network"},
 		{"vault"}, {"vault", "list"}, {"vault", "create"}, {"vault", "rotate"},
 		{"vault", "allowed-hosts"}, {"vault", "delete"}, {"vault", "unbind"}, {"vault", "reconnect"},
 		{"runners"}, {"runners", "connect"}, {"runners", "status"}, {"runners", "jobs"}, {"runners", "job"}, {"runners", "disconnect"},
+		{"ask-help"}, {"ask-help", "wait"}, {"ask-help", "list"}, {"ask-help", "done"},
 	}
 	for _, c := range cmds {
 		name := "root"
@@ -189,7 +190,7 @@ func TestLoginWithKeyVerifies(t *testing.T) {
 
 func TestNotAvailableYet(t *testing.T) {
 	e := newEnv(t)
-	for _, c := range []string{"limits", "push", "recover"} {
+	for _, c := range []string{"limits", "push"} {
 		r := e.run(c, "some-id")
 		if r.code != 1 || !strings.Contains(r.stderr, "not available yet") {
 			t.Errorf("%s: exit %d stderr %q", c, r.code, r.stderr)
