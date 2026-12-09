@@ -17,16 +17,28 @@ var logPollInterval = 400 * time.Millisecond
 
 func newLogsCmd(a *app) *cobra.Command {
 	var follow bool
-	var since, level, search string
+	var since, level, search, source string
 	c := &cobra.Command{
 		Use:   "logs SANDBOX_ID",
 		Short: "Show sandbox logs",
 		Long: `Show sandbox logs (GET /v2/sandboxes/{id}/logs), oldest first.
 
+By default the log is the platform's own record of what was done to the sandbox
+through the API (commands started, their exit codes, files read and written),
+kept outside the sandbox where nothing inside it can change it. --source sandbox
+shows the sandbox's own log instead (what its processes printed), and --source
+all shows both; those lines are marked [sandbox] because code inside the
+sandbox can edit or forge them.
+
 --follow keeps polling for new lines until the sandbox ends or you press
 Ctrl-C (exit 0).`,
 		Args: exactArgs(1, "SANDBOX_ID"),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			switch source {
+			case "", "platform", "sandbox", "all":
+			default:
+				return usageErr("--source must be platform, sandbox or all")
+			}
 			switch level {
 			case "", "debug", "info", "warn", "error":
 			default:
@@ -52,7 +64,7 @@ Ctrl-C (exit 0).`,
 			fetch := func() (int, error) {
 				printed := 0
 				for {
-					entries, err := cl.Logs(a.ctx, id, api.LogsParams{Cursor: cursor, Limit: 1000, Level: level, Search: search})
+					entries, err := cl.Logs(a.ctx, id, api.LogsParams{Cursor: cursor, Limit: 1000, Level: level, Search: search, Source: source})
 					if err != nil {
 						return printed, err
 					}
@@ -127,6 +139,7 @@ Ctrl-C (exit 0).`,
 	c.Flags().StringVar(&since, "since", "", "only lines newer than this (e.g. 10m, 1h)")
 	c.Flags().StringVar(&level, "level", "", "minimum level: debug, info, warn or error")
 	c.Flags().StringVar(&search, "search", "", "only lines containing this text (case-sensitive)")
+	c.Flags().StringVar(&source, "source", "", "platform (default: what the API did, recorded outside the sandbox), sandbox (the sandbox's own log, untrusted) or all")
 	return c
 }
 
@@ -135,5 +148,9 @@ func (a *app) printLog(e api.SandboxLogEntry) {
 		a.emit(e)
 		return
 	}
-	fmt.Fprintf(a.stdout, "%s %-5s %s\n", e.Timestamp.UTC().Format("2006-01-02T15:04:05.000Z"), strings.ToUpper(e.Level), e.Message)
+	mark := ""
+	if e.Fields["source"] == "sandbox" {
+		mark = "[sandbox] "
+	}
+	fmt.Fprintf(a.stdout, "%s %-5s %s%s\n", e.Timestamp.UTC().Format("2006-01-02T15:04:05.000Z"), strings.ToUpper(e.Level), mark, e.Message)
 }

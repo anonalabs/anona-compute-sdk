@@ -117,6 +117,18 @@ reason instead of snippets.`,
 			for _, s := range inst.AllowedSizes {
 				fmt.Fprintf(a.stdout, "  runs-on: anona-%s\n", s)
 			}
+			var tide []string
+			for _, s := range inst.AllowedSizes {
+				if s != "xl" { // Tide does not offer XL
+					tide = append(tide, s)
+				}
+			}
+			if len(tide) > 0 {
+				fmt.Fprintln(a.stdout, "\nOn Tide (half price; a job stopped when its capacity is reclaimed is re-run):")
+				for _, s := range tide {
+					fmt.Fprintf(a.stdout, "  runs-on: anona-tide-%s\n", s)
+				}
+			}
 			return nil
 		},
 	}
@@ -167,7 +179,7 @@ read the next page. With --json the result is {"jobs": [...], "next_cursor":
 				if j.StartedAt != nil {
 					started = j.StartedAt.UTC().Format(time.RFC3339)
 				}
-				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", j.ID, j.Repo, j.JobName, j.Size, j.Status, started, jobDuration(j))
+				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", j.ID, j.Repo, j.JobName, jobSize(j), jobStatus(j), started, jobDuration(j))
 			}
 			if err := tw.Flush(); err != nil {
 				return err
@@ -185,6 +197,33 @@ read the next page. With --json the result is {"jobs": [...], "next_cursor":
 	return c
 }
 
+// jobSize is the size, marked when the job ran on Tide.
+func jobSize(j api.RunnerJob) string {
+	if j.Capacity == "spot" {
+		return j.Size + " (tide)"
+	}
+	return j.Size
+}
+
+// jobStatus is the status, marked when the job was interrupted on Tide.
+func jobStatus(j api.RunnerJob) string {
+	if j.Interrupted {
+		return j.Status + " (interrupted)"
+	}
+	return j.Status
+}
+
+// rerunText describes an interrupted job's automatic re-run.
+func rerunText(j api.RunnerJob) string {
+	if j.Rerun == nil {
+		return ""
+	}
+	if j.Rerun.Reason != "" {
+		return j.Rerun.Status + ": " + j.Rerun.Reason
+	}
+	return j.Rerun.Status
+}
+
 func jobDuration(j api.RunnerJob) string {
 	if j.StartedAt == nil {
 		return "-"
@@ -200,8 +239,9 @@ func newRunnersJobCmd(a *app) *cobra.Command {
 	return &cobra.Command{
 		Use:   "job <id>",
 		Short: "Show one runner job",
-		Long:  "Show one runner job (GET /v1/runners/jobs/{id}), including the sandbox it ran in and its GitHub URL.",
-		Args:  exactArgs(1, "<id>"),
+		Long: "Show one runner job (GET /v1/runners/jobs/{id}), including the sandbox it ran in, its GitHub URL, " +
+			"its capacity (standard or tide) and, for a job interrupted on Tide, its automatic re-run.",
+		Args: exactArgs(1, "<id>"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cl, _, err := a.client()
 			if err != nil {
@@ -233,7 +273,16 @@ func newRunnersJobCmd(a *app) *cobra.Command {
 			row("job", j.JobName)
 			row("label", j.Label)
 			row("size", j.Size)
+			if j.Capacity == "spot" {
+				row("capacity", "tide")
+			} else {
+				row("capacity", "standard")
+			}
 			row("status", j.Status)
+			if j.Interrupted {
+				row("interrupted", "yes: its Tide capacity was reclaimed")
+			}
+			row("rerun", rerunText(*j))
 			// A reason is a failure on refused, failed and cancelled rows, a
 			// waiting note while queued or dispatching, and noise otherwise.
 			switch j.Status {

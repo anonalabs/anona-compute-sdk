@@ -181,6 +181,20 @@ func (a *app) openPipe(cl *api.Client, id, channel, scope, path string) (*relay.
 	if err != nil {
 		return nil, streamErr(err)
 	}
+	// The relay closes a stream shortly after its token expires unless a
+	// REFRESH extends it, so a long SSH or VNC session mints a new token of
+	// the same scope and channel before each expiry.
+	c.Refresh = func(ctx context.Context) (string, time.Time, error) {
+		t, err := cl.MintViewerToken(ctx, id, api.ViewerTokenRequest{Scope: scope, Channels: []string{channel}, TTLSeconds: 600})
+		if err != nil {
+			return "", time.Time{}, err
+		}
+		exp, err := time.Parse(time.RFC3339, t.ExpiresAt)
+		if err != nil {
+			return "", time.Time{}, fmt.Errorf("token expiry %q: %w", t.ExpiresAt, err)
+		}
+		return t.Token, exp, nil
+	}
 	return c, nil
 }
 

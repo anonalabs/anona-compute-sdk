@@ -408,10 +408,14 @@ JSON output:
 		newDesktopCmd(a),
 		newTemplateCmd(a),
 		newSnapshotCmd(a),
+		newRollbackCmd(a),
+		newRecoverCmd(a),
 		newVaultCmd(a),
 		newRunnersCmd(a),
+		newHelpRequestCmd(a),
 		newUsageCmd(a),
 		newPreviewCmd(a),
+		newNetworkCmd(a),
 		newKeysCmd(a),
 	)
 	for _, nb := range notBuilt {

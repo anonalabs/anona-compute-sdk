@@ -1,7 +1,22 @@
-Recover a sandbox from its last snapshot (not available yet)
+Roll a running sandbox back to its newest snapshot, or to the one named. The
+same as anona-compute rollback, which needs the snapshot named.
+
+The sandbox keeps its ID, address, preview URLs, network rules, metadata and
+deadline; its memory and disk become what they were when the snapshot was
+taken. Files written after the snapshot are gone, and processes running now are
+replaced by the ones running then. Commands and terminals attached to the
+sandbox are disconnected: reconnect after the rollback.
+
+Only a running sandbox can be rolled back, and only to a snapshot taken of it
+(anona-compute snapshot create). To go back to another sandbox's snapshot, start
+a new sandbox from it: anona-compute create --from-snapshot ID.
+
+The sandbox's state from just before the rollback is saved first. If the
+rollback fails partway, that save is kept as a snapshot and the error names it,
+so nothing is lost; it is deleted when the rollback succeeds.
 
 Usage:
-  anona-compute recover [flags]
+  anona-compute recover SANDBOX_ID [SNAPSHOT_ID|NAME] [flags]
 
 Flags:
   -h, --help   help for recover

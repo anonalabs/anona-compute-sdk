@@ -110,6 +110,7 @@ func enum(vals ...string) []any {
 }
 
 func fptr(f float64) *float64 { return &f }
+func iptr(i int) *int         { return &i }
 
 // addTool is mcp.AddTool with the gateway's request ID kept on a failed
 // call: the SDK reports a handler's error as its Error() text, which leaves
@@ -162,12 +163,15 @@ func (s *server) register(srv *mcp.Server) {
 	}, s.listTemplates)
 	addTool(srv, &mcp.Tool{
 		Name: "get_sandbox_logs",
-		Description: "Read a running sandbox's log: the lines its processes printed (stdout and stderr) and what envd did, newest last. " +
-			"Use it to see why something in the sandbox failed after the fact, instead of re-running it. " +
+		Description: "Read a sandbox's log, newest last. By default it is the platform's own record of what was done to the sandbox through the API " +
+			"(commands started and their exit codes, files read and written), kept outside the sandbox so nothing inside it can alter it. " +
+			"source=sandbox reads the sandbox's own log instead (the lines its processes printed, and envd's), and source=all both; " +
+			"those lines come back marked source=sandbox because code inside the sandbox can rewrite or forge them. " +
 			"level filters by minimum severity (default info; debug adds envd's own chatter), search keeps only lines containing that text.",
 		Annotations: annotate(readOnly, "Sandbox logs"),
 		InputSchema: schema[logsIn](func(p map[string]*jsonschema.Schema) {
 			p["level"].Enum = enum("debug", "info", "warn", "error")
+			p["source"].Enum = enum("platform", "sandbox", "all")
 			p["limit"].Minimum, p["limit"].Maximum = fptr(1), fptr(1000)
 		}),
 	}, s.getLogs)
@@ -190,6 +194,7 @@ func (s *server) register(srv *mcp.Server) {
 	if s.cfg.Runners {
 		s.registerRunners(srv)
 	}
+	s.registerHelp(srv)
 	if s.cfg.ReadOnly {
 		return
 	}
@@ -214,9 +219,37 @@ func (s *server) registerRunners(srv *mcp.Server) {
 	}, s.runnersJobs)
 	addTool(srv, &mcp.Tool{
 		Name:        "runners_job",
-		Description: "Anona Runners (beta): get one runner job by ID (from runners_jobs): status, reason, conclusion, sandbox ID and GitHub URL.",
+		Description: "Anona Runners (beta): get one runner job by ID (from runners_jobs): status, reason, conclusion, sandbox ID, GitHub URL, capacity (spot for a Tide runner) and, for a job interrupted on Tide, its automatic re-run.",
 		Annotations: annotate(readOnly, "Runner job"),
 	}, s.runnersJob)
+}
+
+// registerHelp adds the help request tools. They are on for every team; a team with them turned off gets
+// api.HelpNotOnMessage from the gateway's 404. Marking a request done is deliberately not a tool: it is the
+// person's answer, and an agent must not give it for them.
+func (s *server) registerHelp(srv *mcp.Server) {
+	addTool(srv, &mcp.Tool{
+		Name:        "help_request_status",
+		Description: "Check a help request raised with request_help: status is open (still waiting for a person), done (a person finished; carry on) or timed_out (nobody answered). wait_seconds (0 to 50) holds the call open until the status changes or that time passes; call it again while the status is open.",
+		Annotations: annotate(readOnly, "Help request status"),
+		InputSchema: schema[helpStatusIn](func(p map[string]*jsonschema.Schema) {
+			p["wait_seconds"].Minimum, p["wait_seconds"].Maximum = fptr(0), fptr(50)
+		}),
+	}, s.helpStatus)
+	if s.cfg.ReadOnly {
+		return
+	}
+	addTool(srv, &mcp.Tool{
+		Name:        "request_help",
+		Description: "Ask a person for help on a sandbox when you reach a step only a person can do: a login or password, an MFA or one-time code, a CAPTCHA, a payment or any irreversible step, or anything that needs a person's approval before you go on. Do not guess or work around it. The team is told and a person can open the sandbox's desktop. Returns a request_id; then call help_request_status with it until it is done or timed_out. Never type, or ask the person for, a password or code in chat or in the message: they enter it themselves in the live view. On timed_out, stop and report that you are blocked.",
+		Annotations: annotate(additive, "Ask a person for help"),
+		InputSchema: schema[helpRaiseIn](func(p map[string]*jsonschema.Schema) {
+			// The gateway's limits (helprequests.MaxReason, MaxMessage, MinTimeout, MaxTimeout).
+			p["reason"].MinLength, p["reason"].MaxLength = iptr(1), iptr(120)
+			p["message"].MaxLength = iptr(2000)
+			p["timeout_seconds"].Minimum, p["timeout_seconds"].Maximum = fptr(30), fptr(14400)
+		}),
+	}, s.helpRaise)
 }
 
 // registerWrite adds the tools that change sandboxes, which a read-only session does not get.
@@ -576,6 +609,7 @@ type logsIn struct {
 	Limit     int    `json:"limit,omitempty" jsonschema:"how many lines, 1 to 1000 (default 100, the newest ones)"`
 	Level     string `json:"level,omitempty" jsonschema:"minimum level: debug, info (default), warn or error"`
 	Search    string `json:"search,omitempty" jsonschema:"only lines containing this text (case-sensitive)"`
+	Source    string `json:"source,omitempty" jsonschema:"platform (default): what was done to the sandbox through the API, recorded outside it; sandbox: the sandbox's own log, which code inside it can edit or forge; all: both"`
 }
 
 type logLine struct {
@@ -583,6 +617,7 @@ type logLine struct {
 	Level     string `json:"level"`
 	Message   string `json:"message"`
 	Stream    string `json:"stream,omitempty" jsonschema:"stdout or stderr when the line came from a process"`
+	Source    string `json:"source,omitempty" jsonschema:"platform: recorded by Anona Compute outside the sandbox; sandbox: reported by the sandbox itself, untrusted"`
 }
 
 type logsOut struct {
@@ -626,13 +661,58 @@ type runnersStatusOut struct {
 	AllowedSizes  []string                 `json:"allowedSizes"`
 	Installations []api.RunnerInstallation `json:"installations"`
 	RunsOn        []string                 `json:"runsOn" jsonschema:"runs-on lines to put in a workflow, one per allowed size"`
+	TideRunsOn    []string                 `json:"tideRunsOn" jsonschema:"runs-on lines for a runner on Tide capacity (half price; a job stopped when its capacity is reclaimed is re-run), one per allowed size but XL"`
 }
 
 type runnersJobsOut struct {
 	Jobs []api.RunnerJob `json:"jobs"`
 }
 
+type helpRaiseIn struct {
+	SandboxID      string `json:"sandbox_id" jsonschema:"the sandbox the agent is working in"`
+	Reason         string `json:"reason" jsonschema:"short reason, at most 120 characters, e.g. login needed"`
+	Message        string `json:"message,omitempty" jsonschema:"what the person needs to know, at most 2000 characters"`
+	TimeoutSeconds int    `json:"timeout_seconds,omitempty" jsonschema:"how long the request stays open, 30 to 14400 seconds (default 900)"`
+}
+
+type helpStatusIn struct {
+	SandboxID   string `json:"sandbox_id"`
+	RequestID   string `json:"request_id" jsonschema:"the request_id request_help returned"`
+	WaitSeconds int    `json:"wait_seconds,omitempty" jsonschema:"hold the call open until the status changes, at most 50"`
+}
+
+type helpOut struct {
+	RequestID   string `json:"request_id"`
+	Status      string `json:"status" jsonschema:"open, done or timed_out"`
+	Reason      string `json:"reason"`
+	ExpiresAt   string `json:"expires_at"`
+	LiveViewURL string `json:"live_view_url,omitempty" jsonschema:"opens the sandbox's desktop for a person; share it only with whoever should help"`
+}
+
+func helpOutOf(r *api.HelpRequest) helpOut {
+	return helpOut{RequestID: r.ID, Status: r.Status, Reason: r.Reason, ExpiresAt: r.ExpiresAt.UTC().Format(time.RFC3339), LiveViewURL: r.LiveViewURL}
+}
+
 // ---- handlers ----
+
+func (s *server) helpRaise(ctx context.Context, _ *mcp.CallToolRequest, in helpRaiseIn) (*mcp.CallToolResult, helpOut, error) {
+	r, err := s.cfg.API.RaiseHelp(ctx, in.SandboxID, in.Reason, in.Message, in.TimeoutSeconds)
+	if err != nil {
+		return nil, helpOut{}, err
+	}
+	return nil, helpOutOf(r), nil
+}
+
+func (s *server) helpStatus(ctx context.Context, _ *mcp.CallToolRequest, in helpStatusIn) (*mcp.CallToolResult, helpOut, error) {
+	if in.WaitSeconds < 0 || in.WaitSeconds > 50 {
+		return nil, helpOut{}, fmt.Errorf("wait_seconds must be between 0 and 50")
+	}
+	r, err := s.cfg.API.GetHelp(ctx, in.SandboxID, in.RequestID, in.WaitSeconds)
+	if err != nil {
+		return nil, helpOut{}, err
+	}
+	return nil, helpOutOf(r), nil
+}
 
 func (s *server) runnersStatus(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, runnersStatusOut, error) {
 	r, err := s.cfg.API.ListRunnerInstallations(ctx)
@@ -640,7 +720,7 @@ func (s *server) runnersStatus(ctx context.Context, _ *mcp.CallToolRequest, _ st
 		return nil, runnersStatusOut{}, err
 	}
 	out := runnersStatusOut{Eligible: r.Eligible, Reason: r.Reason, AllowedSizes: r.AllowedSizes,
-		Installations: r.Installations, RunsOn: []string{}}
+		Installations: r.Installations, RunsOn: []string{}, TideRunsOn: []string{}}
 	if out.AllowedSizes == nil {
 		out.AllowedSizes = []string{}
 	}
@@ -650,6 +730,9 @@ func (s *server) runnersStatus(ctx context.Context, _ *mcp.CallToolRequest, _ st
 	if r.Eligible {
 		for _, sz := range r.AllowedSizes {
 			out.RunsOn = append(out.RunsOn, "runs-on: anona-"+sz)
+			if sz != "xl" { // Tide does not offer XL
+				out.TideRunsOn = append(out.TideRunsOn, "runs-on: anona-tide-"+sz)
+			}
 		}
 	}
 	return nil, out, nil
@@ -691,7 +774,7 @@ func (s *server) getLogs(ctx context.Context, _ *mcp.CallToolRequest, in logsIn)
 	if limit <= 0 {
 		limit = 100
 	}
-	entries, err := s.cfg.API.LogsBackward(ctx, in.SandboxID, api.LogsParams{Limit: limit, Level: in.Level, Search: in.Search})
+	entries, err := s.cfg.API.LogsBackward(ctx, in.SandboxID, api.LogsParams{Limit: limit, Level: in.Level, Search: in.Search, Source: in.Source})
 	if err != nil {
 		return nil, logsOut{}, err
 	}
@@ -699,7 +782,7 @@ func (s *server) getLogs(ctx context.Context, _ *mcp.CallToolRequest, in logsIn)
 	for i := len(entries) - 1; i >= 0; i-- {
 		e := entries[i]
 		out.Lines = append(out.Lines, logLine{Timestamp: e.Timestamp.UTC().Format(time.RFC3339Nano),
-			Level: e.Level, Message: e.Message, Stream: e.Fields["stream"]})
+			Level: e.Level, Message: e.Message, Stream: e.Fields["stream"], Source: e.Fields["source"]})
 	}
 	return nil, out, nil
 }

@@ -48,7 +48,9 @@ func connectRunners(t *testing.T, eligible bool) (*mcp.ClientSession, *runnersFa
 		case "/v1/runners/jobs":
 			w.Write([]byte(`{"jobs":[{"id":"j1","repo":"acme/app","workflow":"ci","jobName":"test","label":"anona-small","size":"small","status":"running","sandboxId":"sbx1","githubUrl":"https://github.com/acme/app/actions/runs/1"}]}`))
 		case "/v1/runners/jobs/j1":
-			w.Write([]byte(`{"id":"j1","repo":"acme/app","status":"completed","conclusion":"success"}`))
+			w.Write([]byte(`{"id":"j1","repo":"acme/app","status":"completed","conclusion":"success","capacity":"on-demand","interrupted":false,"rerun":null}`))
+		case "/v1/runners/jobs/j2":
+			w.Write([]byte(`{"id":"j2","repo":"acme/app","label":"anona-tide-small","status":"completed","conclusion":"failure","capacity":"spot","interrupted":true,"rerun":{"status":"requested","at":"2026-11-21T10:05:00Z"}}`))
 		default:
 			w.WriteHeader(404)
 			w.Write([]byte(`{"code":404,"message":"job not found"}`))
@@ -150,5 +152,23 @@ func TestRunnersJob(t *testing.T) {
 	}
 	if !rejected(cs, "runners_job", map[string]any{"id": "nope"}) {
 		t.Fatal("404 not surfaced as an error")
+	}
+}
+
+func TestRunnersTideJob(t *testing.T) {
+	cs, _ := connectRunners(t, true)
+	out, res := call(t, cs, "runners_job", map[string]any{"id": "j2"})
+	if res.IsError || out["capacity"] != "spot" || out["interrupted"] != true {
+		t.Fatalf("job: %v %v", out, res.Content)
+	}
+	if rr, _ := out["rerun"].(map[string]any); rr["status"] != "requested" {
+		t.Fatalf("rerun %v", out["rerun"])
+	}
+	out, res = call(t, cs, "runners_status", map[string]any{})
+	b, _ := json.Marshal(out["tideRunsOn"])
+	var tide []string
+	_ = json.Unmarshal(b, &tide)
+	if res.IsError || !slices.Equal(tide, []string{"runs-on: anona-tide-small", "runs-on: anona-tide-medium"}) {
+		t.Fatalf("tideRunsOn %v", out["tideRunsOn"])
 	}
 }

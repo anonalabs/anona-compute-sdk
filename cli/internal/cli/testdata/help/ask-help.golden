@@ -1,0 +1,45 @@
+Ask for a person from inside a sandbox: a portal login, an MFA code, an
+approval before submit. The team's webhook is told, with a link that opens
+this one sandbox's desktop for a short time. The command waits until a person
+marks the request done (in the dashboard or through the API) or --wait passes.
+
+  anona-compute ask-help "login needed" --message "lab portal, MFA" --wait 15m
+
+Inside a sandbox it needs nothing but what the platform put there at create
+(ANONA_HELP_TOKEN, ANONA_HELP_URL), and the token reaches only this sandbox's
+own help requests. Outside, pass --sandbox ID and it uses your login or API key.
+Sandboxes created before help requests were turned on have no token. If help
+requests are turned off for your team, it says so and exits 4.
+
+Exit codes: 0 done, 6 nobody answered before --wait (or the request expired),
+and the usual 1-5 for errors. With --wait 0 it raises the request, prints its
+ID and exits at once; "ask-help wait ID" picks the wait up later.
+
+Usage:
+  anona-compute ask-help REASON [flags]
+  anona-compute ask-help [command]
+
+Aliases:
+  ask-help, help-request
+
+Available Commands:
+  done        Mark a help request done, which releases the agent waiting on it
+  list        List a sandbox's help requests
+  wait        Wait for a help request to be marked done
+
+Flags:
+  -h, --help             help for ask-help
+  -m, --message string   what the person needs to know (at most 2000 characters)
+      --sandbox string   the sandbox to ask about, when not run inside one
+      --wait duration    how long to wait for a person (30s to 4h), 0 to raise the request and return (default 15m0s)
+
+Global Flags:
+      --api-key string             API key (env ANONA_COMPUTE_API_KEY, ANONA_API_KEY, E2B_API_KEY)
+      --api-url string             API URL (env ANONA_COMPUTE_API_URL, E2B_API_URL; default https://api.<E2B_DOMAIN>)
+      --json                       JSON output on stdout (same as -o json)
+  -o, --output string              output format: text or json (default "text")
+      --profile string             config profile to use (env ANONA_COMPUTE_PROFILE; default "default")
+      --request-timeout duration   timeout for each non-streaming request, 0 = none (create, pause, resume and fork: 3m0s unless set; streams and uploads are never cut off) (default 1m0s)
+  -v, --verbose                    verbose output on stderr
+
+Use "anona-compute ask-help [command] --help" for more information about a command.

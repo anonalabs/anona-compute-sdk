@@ -98,6 +98,16 @@ type Sandbox struct {
 	// are the ports listed public on top of it.
 	AllowPublic bool
 	PublicPorts []int
+	// Network is the last body of PUT /sandboxes/{id}/network (nil before
+	// one); GET .../network/effective answers from it.
+	Network *NetworkUpdate
+}
+
+// NetworkUpdate is the flat body of a network update.
+type NetworkUpdate struct {
+	AllowInternet *bool    `json:"allow_internet_access"`
+	AllowOut      []string `json:"allowOut"`
+	DenyOut       []string `json:"denyOut"`
 }
 
 // LogEntry is components.schemas.SandboxLogEntry.
@@ -372,6 +382,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/sandboxes/{sandboxID}/preview-links", s.auth(s.previewLink))
 	mux.HandleFunc("PUT /v1/sandboxes/{sandboxID}/name", s.auth(s.setName))
 	mux.HandleFunc("PUT /v1/sandboxes/{sandboxID}/ports/{port}", s.auth(s.setPort))
+	mux.HandleFunc("PUT /sandboxes/{sandboxID}/network", s.auth(s.putNetwork))
+	mux.HandleFunc("GET /v1/sandboxes/{sandboxID}/network/effective", s.auth(s.networkEffective))
 	s.mountEnvd(mux)
 	return mux
 }
@@ -1452,6 +1464,56 @@ func (s *Server) SetAllowPublic(id string, v bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.sandboxes[id].AllowPublic = v
+}
+
+// putNetwork answers like the gateway's PUT /sandboxes/{id}/network: 204, the
+// policy replaced whole, and an X-Anona-Warnings header naming a platform
+// resolver (1.1.1.1) when allowOut has one.
+func (s *Server) putNetwork(w http.ResponseWriter, r *http.Request, body []byte) {
+	var in NetworkUpdate
+	if json.Unmarshal(body, &in) != nil {
+		writeErr(w, r, 400, "network update body must be a JSON object")
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sb := s.lookup(w, r)
+	if sb == nil {
+		return
+	}
+	if in.AllowInternet == nil {
+		keep := sb.AllowNet == nil || *sb.AllowNet
+		in.AllowInternet = &keep
+	}
+	sb.Network = &in
+	if slices.Contains(in.AllowOut, "1.1.1.1") {
+		w.Header().Set("X-Anona-Warnings", `["network.allowOut[0]: 1.1.1.1 is a platform DNS resolver, reachable on port 53 only; HTTP and HTTPS to it are refused"]`)
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// networkEffective answers like GET /v1/sandboxes/{id}/network/effective.
+func (s *Server) networkEffective(w http.ResponseWriter, r *http.Request, _ []byte) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sb := s.lookup(w, r)
+	if sb == nil {
+		return
+	}
+	net, src := sb.Network, "sandbox"
+	if net == nil {
+		keep := sb.AllowNet == nil || *sb.AllowNet
+		net, src = &NetworkUpdate{AllowInternet: &keep}, "tier_default"
+	}
+	pol := map[string]any{"allowInternetAccess": *net.AllowInternet, "allowOut": nonNil(net.AllowOut), "denyOut": nonNil(net.DenyOut)}
+	writeJSON(w, 200, map[string]any{"sandboxID": sb.ID, "source": src, "tier": "paid", "policy": pol})
+}
+
+func nonNil(s []string) []string {
+	if s == nil {
+		return []string{}
+	}
+	return s
 }
 
 // setPort answers like the gateway's PUT /v1/sandboxes/{id}/ports/{port}: it

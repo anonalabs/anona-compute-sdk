@@ -21,7 +21,7 @@ func (s *Server) snapshotJSON(n *fakeSnapshot) map[string]any {
 		names = append(names, n.name)
 	}
 	return map[string]any{"snapshotID": n.id, "names": names, "sourceSandboxID": n.source, "templateID": n.template,
-		"createdAt": n.created.UTC().Format(time.RFC3339), "status": "ready", "cpuCount": 2, "memoryMB": 512,
+		"createdAt": n.created.UTC().Format(time.RFC3339Nano), "status": "ready", "cpuCount": 2, "memoryMB": 512,
 		"diskSizeMB": 1024, "sizeBytes": nil}
 }
 
@@ -122,6 +122,40 @@ func (s *Server) registerSnapshots(mux *http.ServeMux) {
 			return
 		}
 		w.WriteHeader(http.StatusNoContent)
+	}))
+	// Rollback in place (gateway handlers/sandboxes/rollback.go): only to a
+	// snapshot of the same sandbox, only while it runs.
+	mux.HandleFunc("POST /sandboxes/{sandboxID}/rollback", s.auth(func(w http.ResponseWriter, r *http.Request, body []byte) {
+		var req struct {
+			SnapshotID string `json:"snapshotID"`
+		}
+		if err := json.Unmarshal(body, &req); err != nil || req.SnapshotID == "" {
+			writeErr(w, r, 400, "snapshotID is required")
+			return
+		}
+		s.mu.Lock()
+		src := s.lookup(w, r)
+		if src == nil {
+			s.mu.Unlock()
+			return
+		}
+		if spotRefusal(w, r, src, "rolled back", "spot_not_snapshottable") {
+			s.mu.Unlock()
+			return
+		}
+		n := s.snapshotLocked(req.SnapshotID)
+		id, state := src.ID, src.State
+		s.mu.Unlock()
+		switch {
+		case n == nil:
+			writeErr(w, r, 404, fmt.Sprintf("snapshot %q not found", req.SnapshotID))
+		case n.source != id:
+			writeErr(w, r, 400, fmt.Sprintf("snapshot %s was taken of sandbox %q, not %q: a sandbox can be rolled back only to its own snapshots", n.id, n.source, id))
+		case state != "running":
+			writeErrCode(w, 409, "sandbox_not_running", "sandbox is not running: only a running sandbox can be rolled back; resume it first")
+		default:
+			writeJSON(w, http.StatusOK, map[string]any{"sandboxID": id, "snapshotID": n.id, "status": "success"})
+		}
 	}))
 }
 

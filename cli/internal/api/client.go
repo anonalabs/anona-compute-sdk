@@ -641,6 +641,10 @@ type LogsParams struct {
 	Limit  int
 	Level  string
 	Search string
+	// Source is platform (the gateway's own record of what the API did, the
+	// default), sandbox (the sandbox's own log, which code inside it can
+	// rewrite) or all.
+	Source string
 }
 
 // Logs calls GET /v2/sandboxes/{sandboxID}/logs with direction=forward.
@@ -668,6 +672,9 @@ func (c *Client) logs(ctx context.Context, id string, p LogsParams, direction st
 	}
 	if p.Search != "" {
 		q.Set("search", p.Search)
+	}
+	if p.Source != "" {
+		q.Set("source", p.Source)
 	}
 	var out SandboxLogsV2Response
 	if _, err := c.do(ctx, http.MethodGet, "/v2"+sandboxPath(id, "/logs"), q, nil, &out, http.StatusOK); err != nil {

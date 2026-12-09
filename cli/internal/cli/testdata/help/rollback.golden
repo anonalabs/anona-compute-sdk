@@ -1,0 +1,30 @@
+Roll a running sandbox back to a snapshot taken of it (POST /sandboxes/{id}/rollback).
+
+The sandbox keeps its ID, address, preview URLs, network rules, metadata and
+deadline; its memory and disk become what they were when the snapshot was
+taken. Files written after the snapshot are gone, and processes running now are
+replaced by the ones running then. Commands and terminals attached to the
+sandbox are disconnected: reconnect after the rollback.
+
+Only a running sandbox can be rolled back, and only to a snapshot taken of it
+(anona-compute snapshot create). To go back to another sandbox's snapshot, start
+a new sandbox from it: anona-compute create --from-snapshot ID.
+
+The sandbox's state from just before the rollback is saved first. If the
+rollback fails partway, that save is kept as a snapshot and the error names it,
+so nothing is lost; it is deleted when the rollback succeeds.
+
+Usage:
+  anona-compute rollback SANDBOX_ID SNAPSHOT_ID|NAME [flags]
+
+Flags:
+  -h, --help   help for rollback
+
+Global Flags:
+      --api-key string             API key (env ANONA_COMPUTE_API_KEY, ANONA_API_KEY, E2B_API_KEY)
+      --api-url string             API URL (env ANONA_COMPUTE_API_URL, E2B_API_URL; default https://api.<E2B_DOMAIN>)
+      --json                       JSON output on stdout (same as -o json)
+  -o, --output string              output format: text or json (default "text")
+      --profile string             config profile to use (env ANONA_COMPUTE_PROFILE; default "default")
+      --request-timeout duration   timeout for each non-streaming request, 0 = none (create, pause, resume and fork: 3m0s unless set; streams and uploads are never cut off) (default 1m0s)
+  -v, --verbose                    verbose output on stderr

@@ -22,6 +22,7 @@ const (
 	headerLen   = 12
 	typeHello   = 0x01
 	typeWelcome = 0x02
+	typeRefresh = 0x03
 	typeData    = 0x10
 	typeInput   = 0x11
 	typeAck     = 0x20
@@ -42,10 +43,21 @@ type Hello struct {
 
 // Welcome is the relay's answer.
 type Welcome struct {
-	Session string `json:"session"`
-	Scope   string `json:"scope"`
-	Window  int    `json:"window"`
+	Session   string `json:"session"`
+	Scope     string `json:"scope"`
+	Window    int    `json:"window"`
+	ExpiresAt string `json:"expiresAt"`
 }
+
+// Refresher mints a new token for an open stream, with its expiry.
+type Refresher func(ctx context.Context) (token string, expiresAt time.Time, err error)
+
+// refreshLead is how long before the token's expiry Pipe sends REFRESH, and
+// refreshRetry the wait after a failed mint. Variables so tests can shrink them.
+var (
+	refreshLead  = 2 * time.Minute
+	refreshRetry = 10 * time.Second
+)
 
 // CloseError is a relay CLOSE with its code (4401, 4403, 4404, 4409, 4503...).
 type CloseError struct {
@@ -81,6 +93,11 @@ type Conn struct {
 	c       *websocket.Conn
 	Welcome Welcome
 	wmu     sync.Mutex
+	// Refresh, when set, keeps the stream open past its token: Pipe mints
+	// a new token before the current one expires and sends it as REFRESH.
+	// The relay closes a stream (4401) a short grace after its token's exp,
+	// /v1/tcp included, so a long SSH session needs it.
+	Refresh Refresher
 }
 
 // Dial opens url (ws://…/v1/tcp or /v1/ws), sends HELLO and waits for WELCOME.
@@ -165,6 +182,11 @@ func (c *Conn) Pipe(ctx context.Context, in io.Reader, out io.Writer, ack bool) 
 			}
 		}
 	}()
+	if c.Refresh != nil {
+		if exp, err := time.Parse(time.RFC3339, c.Welcome.ExpiresAt); err == nil {
+			go c.refreshLoop(ctx, exp, refreshLead, refreshRetry)
+		}
+	}
 	errc := make(chan error, 1)
 	go func() {
 		for {
@@ -207,6 +229,43 @@ func (c *Conn) Pipe(ctx context.Context, in io.Reader, out io.Writer, ack bool) 
 		return nil
 	}
 	return err
+}
+
+// refreshLoop sends REFRESH lead before each expiry until ctx ends.
+// A failed mint is retried; if it keeps failing the relay closes the stream
+// at exp plus its grace, which Pipe reports.
+func (c *Conn) refreshLoop(ctx context.Context, exp time.Time, lead, retry time.Duration) {
+	for {
+		wait := time.Until(exp.Add(-lead))
+		if half := time.Until(exp) / 2; wait < half {
+			wait = half
+		}
+		t := time.NewTimer(wait)
+		select {
+		case <-ctx.Done():
+			t.Stop()
+			return
+		case <-t.C:
+		}
+		for {
+			tok, next, err := c.Refresh(ctx)
+			if err == nil {
+				p, _ := json.Marshal(map[string]string{"token": tok})
+				if c.write(ctx, frame(typeRefresh, p)) != nil {
+					return
+				}
+				exp = next
+				break
+			}
+			t := time.NewTimer(retry)
+			select {
+			case <-ctx.Done():
+				t.Stop()
+				return
+			case <-t.C:
+			}
+		}
+	}
 }
 
 // Close closes the socket.
