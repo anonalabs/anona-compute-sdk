@@ -14,12 +14,24 @@ import { IdlePause } from "./idle.js";
 import { Live } from "./live.js";
 import { type RollbackOpts, type RollbackResult, rollback } from "./rollback.js";
 import { Ssh } from "./ssh.js";
+import { withTailscale } from "./tailscale.js";
 import { wireTimeoutMs, withWireTimeout } from "./timeout.js";
 
-/** `Sandbox.create` options: e2b's, plus the capacity wait. */
-export type AnonaSandboxOpts = SandboxOpts & CapacityWaitOpts;
+/** `Sandbox.create` options: e2b's, plus the capacity wait and `tailscale`. */
+export type AnonaSandboxOpts = SandboxOpts &
+  CapacityWaitOpts & {
+    /** Join the sandbox to the team's tailnet (Tailscale must be connected for the team). Same as `withTailscale`. */
+    tailscale?: boolean;
+  };
 /** `Sandbox.connect` options: e2b's, plus the capacity wait. */
 export type AnonaSandboxConnectOpts = SandboxConnectOpts & CapacityWaitOpts;
+
+/** `tailscale: true` rides in the create metadata, as `withTailscale` puts it. */
+function applyTailscale(opts?: AnonaSandboxOpts): AnonaSandboxOpts | undefined {
+  if (!opts || opts.tailscale === undefined) return opts;
+  const { tailscale: on, ...rest } = opts;
+  return on ? withTailscale(rest) : rest;
+}
 
 type CreateResponse = Awaited<ReturnType<(typeof E2BSandbox)["createSandbox"]>>;
 type ForkResponse = Awaited<ReturnType<(typeof E2BSandbox)["forkSandbox"]>>;
@@ -53,7 +65,9 @@ export class Sandbox extends E2BSandbox {
     opts?: AnonaSandboxOpts,
   ): Promise<InstanceType<S>>;
   static override create(templateOrOpts?: string | AnonaSandboxOpts, opts?: AnonaSandboxOpts) {
-    return typeof templateOrOpts === "string" ? super.create(templateOrOpts, opts) : super.create(templateOrOpts);
+    return typeof templateOrOpts === "string"
+      ? super.create(templateOrOpts, applyTailscale(opts))
+      : super.create(applyTailscale(templateOrOpts));
   }
 
   /** Connect to a sandbox, resuming it if paused (e2b's `Sandbox.connect`), with the capacity wait. */

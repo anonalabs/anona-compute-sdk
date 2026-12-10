@@ -16,6 +16,7 @@ from anona_compute.live import Live
 from anona_compute.rollback import ROLLBACK_TIMEOUT, RollbackResult, rollback as _rollback
 from anona_compute.spot import spot_metadata
 from anona_compute.ssh import Ssh
+from anona_compute.tailscale import tailscale_metadata
 
 
 SandboxSize = Literal["small", "medium", "large", "xl"]
@@ -79,11 +80,12 @@ class Sandbox(CapacityWaitMixin):
         *args: Any,
         size: str | None = None,
         spot: bool = False,
+        tailscale: bool = False,
         wait_for_capacity: float | None = None,
         on_capacity_wait: OnCapacityWait | None = None,
         **kwargs: Any,
     ):
-        """``e2b.Sandbox.create`` plus ``size``, ``spot`` and the capacity wait.
+        """``e2b.Sandbox.create`` plus ``size``, ``spot``, ``tailscale`` and the capacity wait.
 
         ``size`` is small, medium, large or xl. A size decides the sandbox's
         vCPU, memory and disk; without one the sandbox runs at the smallest
@@ -96,6 +98,10 @@ class Sandbox(CapacityWaitMixin):
         ``auto_pause``. Without Tide capacity free the create fails rather than
         running on Standard capacity.
 
+        ``tailscale=True`` joins the sandbox to your tailnet (connect Tailscale for the team first, or
+        the create is refused); ``anona_compute.tailscale_status`` reads the membership. Not with a
+        snapshot.
+
         When the fleet is full the API answers ``503`` with ``Should-Retry:
         true`` and ``Retry-After`` while a host starts. The create then waits
         and tries again, for up to ``wait_for_capacity`` seconds (default 600,
@@ -107,6 +113,8 @@ class Sandbox(CapacityWaitMixin):
             args, kwargs = _with_metadata(args, kwargs, lambda md: size_metadata(size, md))
         if spot:
             args, kwargs = _with_metadata(args, kwargs, spot_metadata)
+        if tailscale:
+            args, kwargs = _with_metadata(args, kwargs, tailscale_metadata)
         return super().create(
             template, *args, wait_for_capacity=wait_for_capacity, on_capacity_wait=on_capacity_wait, **kwargs
         )

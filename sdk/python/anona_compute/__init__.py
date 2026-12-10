@@ -52,6 +52,14 @@ from anona_compute.spot import (
     spot_metadata,
 )
 from anona_compute.ssh import Ssh, SshCertificate
+from anona_compute.tailscale import (
+    TAILSCALE_IP_METADATA_KEY,
+    TAILSCALE_METADATA_KEY,
+    TAILSCALE_STATE_METADATA_KEY,
+    TailscaleStatus,
+    tailscale_metadata,
+    tailscale_status,
+)
 
 # A missing API key points at the Anona dashboard, not E2B's.
 _auth.install()
@@ -89,6 +97,10 @@ __all__ = [
     "SPOT_METADATA_KEY",
     "Ssh",
     "SshCertificate",
+    "TAILSCALE_IP_METADATA_KEY",
+    "TAILSCALE_METADATA_KEY",
+    "TAILSCALE_STATE_METADATA_KEY",
+    "TailscaleStatus",
     "ViewerToken",
     "size_metadata",
     "__version__",
@@ -96,4 +108,6 @@ __all__ = [
     "interruption",
     "is_spot",
     "spot_metadata",
+    "tailscale_metadata",
+    "tailscale_status",
 ]

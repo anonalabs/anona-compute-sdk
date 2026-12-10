@@ -34,6 +34,7 @@ Flags:
       --no-internet                create the sandbox without internet access
       --size string                sandbox size: small (1 vCPU, 2 GiB, 10 GiB disk), medium (2, 4 GiB, 20 GiB), large (4, 8 GiB, 40 GiB) or xl (8, 16 GiB, 80 GiB); default: the smallest size that meets the template's minimum (small for base, medium for desktop, agent-desktop and android)
   -i, --stdin                      send this terminal's stdin to the command (closed at EOF)
+      --tailscale                  join the sandbox to your tailnet (connect Tailscale first: anona-compute integrations tailscale connect)
   -t, --template string            template ID or alias (default: profile default_template, else "base")
       --timeout string             sandbox lifetime before it is deleted or paused (e.g. 300s, 1h), or "never" for no time limit (default "300s")
   -u, --user string                user to run as (default: the sandbox's default user)

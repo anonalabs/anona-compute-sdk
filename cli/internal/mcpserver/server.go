@@ -261,6 +261,7 @@ func (s *server) registerWrite(srv *mcp.Server) {
 		Name: "create_sandbox",
 		Description: "Create and start a new sandbox (a microVM) and return its sandbox_id. Templates: base (Ubuntu with bash, git, curl), python, node, code-interpreter, desktop (XFCE desktop for computer use), agent-desktop (the desktop plus the coding-agent CLIs), android (the desktop plus an Android 15 device driven over adb or in a desktop window, size medium or larger), android-headless (an Android 15 device driven over adb, no desktop, with the coding-agent CLIs, size medium or larger), pi (the Pi coding agent, headless), or a custom template. " +
 			"size picks the vCPU, memory and disk (small, medium, large or xl); without it the sandbox runs at the smallest size that meets the template's minimum. " +
+			"tailscale joins it to the team's tailnet (Tailscale must be connected for the team). " +
 			"timeout_seconds is the lifetime (default 300); -1 means no time limit (the sandbox runs until killed). idle_pause_minutes pauses it after that many idle minutes (0: never); omitted, the platform's default applies. Kill sandboxes you no longer need.",
 		Annotations: annotate(additive, "Create sandbox"),
 		InputSchema: schema[createIn](func(p map[string]*jsonschema.Schema) {
@@ -380,17 +381,18 @@ type listIn struct {
 }
 
 type sandboxOut struct {
-	SandboxID   string            `json:"sandbox_id"`
-	TemplateID  string            `json:"template_id"`
-	Alias       string            `json:"alias,omitempty"`
-	State       string            `json:"state" jsonschema:"running or paused"`
-	StartedAt   string            `json:"started_at"`
-	EndAt       *string           `json:"end_at,omitempty" jsonschema:"when the sandbox ends; absent means no time limit"`
-	CPUCount    int32             `json:"cpu_count"`
-	MemoryMB    int32             `json:"memory_mb"`
-	DiskSizeMB  int32             `json:"disk_size_mb,omitempty"`
-	EnvdVersion string            `json:"envd_version,omitempty"`
-	Metadata    map[string]string `json:"metadata,omitempty"`
+	SandboxID   string               `json:"sandbox_id"`
+	TemplateID  string               `json:"template_id"`
+	Alias       string               `json:"alias,omitempty"`
+	State       string               `json:"state" jsonschema:"running or paused"`
+	StartedAt   string               `json:"started_at"`
+	EndAt       *string              `json:"end_at,omitempty" jsonschema:"when the sandbox ends; absent means no time limit"`
+	CPUCount    int32                `json:"cpu_count"`
+	MemoryMB    int32                `json:"memory_mb"`
+	DiskSizeMB  int32                `json:"disk_size_mb,omitempty"`
+	EnvdVersion string               `json:"envd_version,omitempty"`
+	Metadata    map[string]string    `json:"metadata,omitempty"`
+	Tailscale   *api.TailscaleStatus `json:"tailscale,omitempty" jsonschema:"tailnet membership: state joining, joined, failed or off, with ip and hostname once joined and error when failed"`
 }
 
 type listOut struct {
@@ -465,6 +467,7 @@ type createIn struct {
 	IdlePauseMinutes *int              `json:"idle_pause_minutes,omitempty" jsonschema:"pause the sandbox after this many minutes with nothing using it (1 to 10080); 0 turns it off; omitted, the platform's default applies. Unrelated to the lifetime"`
 	Metadata         map[string]string `json:"metadata,omitempty" jsonschema:"labels to find the sandbox by later (list_sandboxes metadata filter)"`
 	EnvVars          map[string]string `json:"env_vars,omitempty" jsonschema:"environment variables for every command in the sandbox"`
+	Tailscale        bool              `json:"tailscale,omitempty" jsonschema:"join the sandbox to the team's tailnet (needs Tailscale connected for the team; get_sandbox then reports tailscale.state, ip and hostname)"`
 }
 
 type createOut struct {
@@ -882,7 +885,7 @@ func (s *server) listSandboxes(ctx context.Context, _ *mcp.CallToolRequest, in l
 func detailOut(d *api.SandboxDetail) sandboxOut {
 	return sandboxOut{SandboxID: d.SandboxID, TemplateID: d.TemplateID, Alias: d.Alias, State: d.State, StartedAt: timeStr(d.StartedAt),
 		EndAt: endStr(d.EndAt), CPUCount: d.CPUCount, MemoryMB: d.MemoryMB, DiskSizeMB: d.DiskSizeMB,
-		EnvdVersion: d.EnvdVersion, Metadata: d.Metadata}
+		EnvdVersion: d.EnvdVersion, Metadata: d.Metadata, Tailscale: d.Tailscale}
 }
 
 func (s *server) getSandbox(ctx context.Context, _ *mcp.CallToolRequest, in idIn) (*mcp.CallToolResult, sandboxOut, error) {
@@ -937,6 +940,10 @@ func (s *server) createSandbox(ctx context.Context, _ *mcp.CallToolRequest, in c
 	req := api.NewSandboxV2{TemplateID: in.Template, Size: in.Size, Timeout: in.TimeoutSeconds, AllowInternetAccess: in.Internet, Metadata: in.Metadata, EnvVars: in.EnvVars}
 	if req.TemplateID == "" {
 		req.TemplateID = "base"
+	}
+	if in.Tailscale {
+		t := true
+		req.Tailscale = &t
 	}
 	if in.AutoPause {
 		req.AutoPause = &api.AutoPause{On: true}
