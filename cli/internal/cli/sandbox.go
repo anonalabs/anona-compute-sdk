@@ -61,6 +61,8 @@ type sandboxView struct {
 	Metadata     map[string]string `json:"metadata,omitempty"`
 	// Warnings are the gateway's egress policy warnings from a create.
 	Warnings []string `json:"warnings,omitempty"`
+	// Tailscale is the sandbox's tailnet membership, when it has one.
+	Tailscale *api.TailscaleStatus `json:"tailscale,omitempty"`
 }
 
 // withCapacity fills the capacity and interruption fields from metadata.
@@ -120,6 +122,7 @@ func viewOfDetail(s *api.SandboxDetail) sandboxView {
 	if s.Domain != nil {
 		v.Domain = *s.Domain
 	}
+	v.Tailscale = s.Tailscale
 	return v.withCapacity(s.Metadata)
 }
 
@@ -202,6 +205,7 @@ type createOpts struct {
 	failFast   bool
 	size       string
 	spot       bool
+	tailscale  bool
 	// capacity is --capacity, "standard" or "tide": the same choice as --spot.
 	capacity string
 	// parallel, createTimeout and capacityWait shape a --count batch: how
@@ -228,6 +232,7 @@ func (o *createOpts) register(c *cobra.Command) {
 	f.StringVar(&o.fromSnapshot, "from-snapshot", "", "start from a named snapshot (its ID or name) instead of a template: its memory, disk, size and network policy")
 	f.StringVar(&o.size, "size", "", "sandbox size: small (1 vCPU, 2 GiB, 10 GiB disk), medium (2, 4 GiB, 20 GiB), large (4, 8 GiB, 40 GiB) or xl (8, 16 GiB, 80 GiB); default: the smallest size that meets the template's minimum (small for base, medium for desktop, agent-desktop and android)")
 	f.BoolVar(&o.spot, "spot", false, "run on Tide capacity (same as --capacity tide): half price, but it can be stopped at any time when capacity is needed, and is not saved: it cannot be paused, forked, snapshotted or resumed")
+	f.BoolVar(&o.tailscale, "tailscale", false, "join the sandbox to your tailnet (connect Tailscale first: anona-compute integrations tailscale connect)")
 	f.StringVar(&o.capacity, "capacity", "", "capacity: standard (runs until you stop it; the default) or tide (half price; can be stopped at any time when capacity is needed, and is not saved)")
 	// Hidden until Tide launches, so the help and the generated CLI reference
 	// do not document them; they work the same either way.
@@ -269,6 +274,8 @@ func (o *createOpts) request(defaultTemplate string) (api.NewSandboxV2, error) {
 			return req, usageErr("--from-snapshot and --template: give one")
 		case o.size != "":
 			return req, usageErr("--size cannot be used with --from-snapshot: a snapshot restores at the size it was taken at")
+		case o.tailscale:
+			return req, usageErr("--tailscale cannot be used with --from-snapshot: a snapshot does not carry a tailnet membership")
 		case o.spot:
 			return req, usageErr("--spot and --capacity tide cannot be used with --from-snapshot: a Tide sandbox cannot start from a snapshot")
 		case o.noInternet || len(o.allowOut) > 0 || len(o.vaultInject) > 0 || o.networkFile != "":
@@ -356,6 +363,10 @@ func (o *createOpts) request(defaultTemplate string) (api.NewSandboxV2, error) {
 			return req, usageErr("--spot and --metadata %s: give --spot (or --capacity tide) only", api.MetaCapacity)
 		}
 		req.Capacity = api.CapacitySpot
+	}
+	if o.tailscale {
+		t := true
+		req.Tailscale = &t
 	}
 	if req.Network, err = buildNetwork(o.networkFile, o.allowOut, o.vaultInject); err != nil {
 		return req, err
@@ -705,6 +716,24 @@ func newListCmd(a *app) *cobra.Command {
 	return c
 }
 
+// tailscaleLine is the info row's value: "joined 100.x.y.z (host)", "joining"
+// or "failed: reason"; empty (no row) for a sandbox without Tailscale.
+func tailscaleLine(t *api.TailscaleStatus) string {
+	switch {
+	case t == nil || t.State == "" || t.State == "off":
+		return ""
+	case t.State == "joined":
+		line := "joined " + t.IP
+		if t.Hostname != "" {
+			line += " (" + t.Hostname + ")"
+		}
+		return line
+	case t.State == "failed":
+		return "failed: " + strings.Join(strings.Fields(t.Error), " ")
+	}
+	return t.State
+}
+
 func newInfoCmd(a *app) *cobra.Command {
 	return &cobra.Command{
 		Use:   "info SANDBOX_ID",
@@ -744,6 +773,9 @@ func newInfoCmd(a *app) *cobra.Command {
 				if in := api.InterruptionOf(d.Metadata); in.Level != "" {
 					fmt.Fprintf(tw, "Interruption\t%s\n", describeInterruption(in))
 				}
+			}
+			if line := tailscaleLine(v.Tailscale); line != "" {
+				fmt.Fprintf(tw, "Tailscale\t%s\n", line)
 			}
 			fmt.Fprintf(tw, "CPU\t%d\n", v.CPUCount)
 			fmt.Fprintf(tw, "Memory\t%d MiB\n", v.MemoryMB)

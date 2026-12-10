@@ -1,0 +1,117 @@
+package cli_test
+
+import (
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+)
+
+func TestTailscaleCreateAndInfo(t *testing.T) {
+	e := newEnv(t)
+	plain := jsonLines(t, e.must("create", "--json").stdout)[0]["sandbox_id"].(string)
+	if info := e.must("info", plain).stdout; strings.Contains(info, "Tailscale") {
+		t.Errorf("plain info has a Tailscale row: %s", info)
+	}
+	id := jsonLines(t, e.must("create", "--tailscale", "--json").stdout)[0]["sandbox_id"].(string)
+	info := e.must("info", id).stdout
+	if want := "joined 100.64.0.7 (anona-" + id + ")"; !strings.Contains(info, "Tailscale") || !strings.Contains(info, want) {
+		t.Errorf("info lacks %q: %s", want, info)
+	}
+	var v struct {
+		Tailscale map[string]string `json:"tailscale"`
+	}
+	if err := json.Unmarshal([]byte(e.must("info", id, "--json").stdout), &v); err != nil {
+		t.Fatal(err)
+	}
+	if v.Tailscale["state"] != "joined" || v.Tailscale["ip"] != "100.64.0.7" || v.Tailscale["hostname"] == "" {
+		t.Errorf("info --json tailscale: %v", v.Tailscale)
+	}
+	for _, r := range e.srv.Requests() {
+		if r.Method == "POST" && r.Path == "/v2/sandboxes" && strings.Contains(r.Body, `"tailscale":true`) {
+			return
+		}
+	}
+	t.Error("no create body carried tailscale:true")
+}
+
+func TestTailscaleRefusesFromSnapshot(t *testing.T) {
+	e := newEnv(t)
+	r := e.run("create", "--tailscale", "--from-snapshot", "snap")
+	if r.code != 2 || !strings.Contains(r.stderr, "--tailscale") {
+		t.Fatalf("code %d, stderr %q", r.code, r.stderr)
+	}
+}
+
+func TestTailscaleConnectFromStdin(t *testing.T) {
+	var mu sync.Mutex
+	var body map[string]string
+	mux := http.NewServeMux()
+	mux.HandleFunc("PUT /v1/integrations/tailscale", func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		_ = json.Unmarshal(b, &body)
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"connected":true,"clientId":"k123","tag":"tag:anona","tailnet":"-","updatedAt":"2026-12-10T00:00:00Z"}`))
+	})
+	mux.HandleFunc("GET /v1/integrations/tailscale", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"connected":false}`))
+	})
+	mux.HandleFunc("DELETE /v1/integrations/tailscale", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	})
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	e := newEnv(t)
+	e.extra["ANONA_COMPUTE_API_URL"] = srv.URL
+
+	r := e.runIn("tskey-secret-value\n", "integrations", "tailscale", "connect", "--client-id", "k123")
+	if r.code != 0 {
+		t.Fatalf("connect: %+v", r)
+	}
+	if strings.Contains(r.stdout+r.stderr, "tskey-secret-value") {
+		t.Errorf("secret echoed: %q %q", r.stdout, r.stderr)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if body["clientId"] != "k123" || body["clientSecret"] != "tskey-secret-value" || body["tag"] != "tag:anona" || body["tailnet"] != "-" {
+		t.Errorf("PUT body %v", body)
+	}
+	if out := e.must("integrations", "tailscale", "show").stdout; !strings.Contains(out, "not connected") {
+		t.Errorf("show: %q", out)
+	}
+	if out := e.must("integrations", "tailscale", "disconnect").stdout; !strings.Contains(out, "disconnected") {
+		t.Errorf("disconnect: %q", out)
+	}
+	// The secret is never a flag.
+	if r := e.run("integrations", "tailscale", "connect", "--client-id", "k", "--client-secret", "x"); r.code == 0 {
+		t.Error("--client-secret accepted")
+	}
+}
+
+func TestTailscaleConnectFromEnv(t *testing.T) {
+	var got string
+	mux := http.NewServeMux()
+	mux.HandleFunc("PUT /v1/integrations/tailscale", func(w http.ResponseWriter, r *http.Request) {
+		var b map[string]string
+		_ = json.NewDecoder(r.Body).Decode(&b)
+		got = b["clientSecret"]
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(422)
+		_, _ = w.Write([]byte(`{"code":422,"message":"Tailscale refused the client: bad secret"}`))
+	})
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	e := newEnv(t)
+	e.extra["ANONA_COMPUTE_API_URL"] = srv.URL
+	e.extra["TS_OAUTH_CLIENT_SECRET"] = "from-env"
+	r := e.runIn("", "integrations", "tailscale", "connect", "--client-id", "k")
+	if got != "from-env" || r.code == 0 || !strings.Contains(r.stderr, "Tailscale refused the client: bad secret") {
+		t.Fatalf("secret %q, %+v", got, r)
+	}
+}

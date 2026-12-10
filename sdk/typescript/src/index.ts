@@ -61,6 +61,14 @@ export {
   type InterruptionLevel,
   type MetadataSource,
 } from "./spot.js";
+export {
+  TAILSCALE_IP_METADATA_KEY,
+  TAILSCALE_METADATA_KEY,
+  TAILSCALE_STATE_METADATA_KEY,
+  tailscaleStatus,
+  withTailscale,
+  type TailscaleStatus,
+} from "./tailscale.js";
 export { Ssh, type SshCertificate, type SshConfigOpts } from "./ssh.js";
 
 /** @deprecated E2B deprecates `E2B_API_URL`; set `E2B_DOMAIN` instead (decision X-5). */

@@ -417,6 +417,7 @@ JSON output:
 		newPreviewCmd(a),
 		newNetworkCmd(a),
 		newKeysCmd(a),
+		newIntegrationsCmd(a),
 	)
 	for _, nb := range notBuilt {
 		root.AddCommand(newNotBuiltCmd(nb))

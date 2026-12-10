@@ -1,0 +1,29 @@
+Connect (or replace) the team's Tailscale OAuth client (PUT /v1/integrations/tailscale).
+
+The client secret is read from stdin when that is not a terminal, else from the
+TS_OAUTH_CLIENT_SECRET environment variable, else prompted for without echo. It is never
+a flag. Tailscale is asked to accept the client first; a refusal is shown with
+its reason and nothing is stored.
+
+  printf %s "$SECRET" | anona-compute integrations tailscale connect --client-id k123
+
+--tag is the tag sandboxes join with (default tag:anona) and --tailnet the
+tailnet name ("-" for the client's own).
+
+Usage:
+  anona-compute integrations tailscale connect [flags]
+
+Flags:
+      --client-id string   Tailscale OAuth client ID (required)
+  -h, --help               help for connect
+      --tag string         tag sandboxes join the tailnet with (default "tag:anona")
+      --tailnet string     tailnet name ("-" for the client's own) (default "-")
+
+Global Flags:
+      --api-key string             API key (env ANONA_COMPUTE_API_KEY, ANONA_API_KEY, E2B_API_KEY)
+      --api-url string             API URL (env ANONA_COMPUTE_API_URL, E2B_API_URL; default https://api.<E2B_DOMAIN>)
+      --json                       JSON output on stdout (same as -o json)
+  -o, --output string              output format: text or json (default "text")
+      --profile string             config profile to use (env ANONA_COMPUTE_PROFILE; default "default")
+      --request-timeout duration   timeout for each non-streaming request, 0 = none (create, pause, resume and fork: 3m0s unless set; streams and uploads are never cut off) (default 1m0s)
+  -v, --verbose                    verbose output on stderr

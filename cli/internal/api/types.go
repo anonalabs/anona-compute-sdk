@@ -52,6 +52,18 @@ type SandboxDetail struct {
 	Size     string            `json:"size,omitempty"`
 	Metadata map[string]string `json:"metadata,omitempty"`
 	State    string            `json:"state"`
+	// Tailscale is an Anona extension: the sandbox's tailnet membership.
+	// Nil for a sandbox created without it.
+	Tailscale *TailscaleStatus `json:"tailscale,omitempty"`
+}
+
+// TailscaleStatus is the detail's "tailscale": State is joining, joined,
+// failed or off; IP and Hostname are set once joined, Error when failed.
+type TailscaleStatus struct {
+	State    string `json:"state"`
+	IP       string `json:"ip,omitempty"`
+	Hostname string `json:"hostname,omitempty"`
+	Error    string `json:"error,omitempty"`
 }
 
 // ListedSandbox is components.schemas.ListedSandbox (GET /v2/sandboxes).
@@ -91,6 +103,8 @@ type NewSandboxV2 struct {
 	// Capacity is an Anona extension: "spot" (Tide) or "on-demand"
 	// (Standard); "tide" and "standard" are accepted too. Empty is Standard.
 	Capacity string `json:"capacity,omitempty"`
+	// Tailscale is an Anona extension: join the sandbox to the team's tailnet.
+	Tailscale *bool `json:"tailscale,omitempty"`
 }
 
 // AutoPause is the create body's "autoPause". The gateway accepts two shapes

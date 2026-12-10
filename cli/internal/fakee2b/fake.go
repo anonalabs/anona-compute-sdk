@@ -79,6 +79,9 @@ type Sandbox struct {
 	EndAt      time.Time
 	Metadata   map[string]string
 	EnvVars    map[string]string
+	// Tailscale is whether create asked to join the tailnet; the fake reports
+	// it joined at once.
+	Tailscale  bool
 	Token      string
 	PausedWith *bool // memory flag of the last pause
 	AllowNet   *bool
@@ -680,6 +683,9 @@ func (s *Server) detailJSON(sb *Sandbox) map[string]any {
 	if sb.AllowNet != nil {
 		m["allowInternetAccess"] = *sb.AllowNet
 	}
+	if sb.Tailscale {
+		m["tailscale"] = map[string]string{"state": "joined", "ip": "100.64.0.7", "hostname": "anona-" + sb.ID}
+	}
 	return m
 }
 
@@ -692,6 +698,7 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request, body []byte) {
 		Metadata            map[string]string `json:"metadata"`
 		EnvVars             map[string]string `json:"envVars"`
 		Capacity            string            `json:"capacity"`
+		Tailscale           bool              `json:"tailscale"`
 	}
 	if err := json.Unmarshal(body, &req); err != nil {
 		writeErr(w, r, 400, "invalid body: "+err.Error())
@@ -751,6 +758,7 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request, body []byte) {
 		sb.EndAt = time.Date(9999, 12, 31, 23, 59, 59, 0, time.UTC)
 	}
 	sb.AllowNet = req.AllowInternetAccess
+	sb.Tailscale = req.Tailscale
 	sb.AutoPause, sb.IdleMinutes, sb.AutoPauseSent = autoPause, idleMinutes, len(bytes.TrimSpace(req.AutoPause)) > 0
 	out := s.sandboxJSON(sb)
 	if len(s.CreateWarnings) > 0 {

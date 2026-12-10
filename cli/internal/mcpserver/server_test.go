@@ -491,3 +491,37 @@ func TestPauseSandboxTideRefused(t *testing.T) {
 		}
 	}
 }
+
+// create_sandbox takes tailscale and sends it; get_sandbox reports the status.
+func TestCreateSandboxTailscale(t *testing.T) {
+	cs, fake := connect(t, false)
+	res, err := cs.ListTools(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tl := range res.Tools {
+		if tl.Name == "create_sandbox" {
+			if b, _ := json.Marshal(tl.InputSchema); !strings.Contains(string(b), `"tailscale"`) {
+				t.Errorf("create_sandbox schema lacks tailscale: %s", b)
+			}
+		}
+	}
+	out, r := call(t, cs, "create_sandbox", map[string]any{"template": "base", "tailscale": true})
+	if r.IsError {
+		t.Fatalf("create: %v", r.Content)
+	}
+	sent := false
+	for _, rq := range fake.Requests() {
+		if rq.Method == "POST" && rq.Path == "/v2/sandboxes" && strings.Contains(rq.Body, `"tailscale":true`) {
+			sent = true
+		}
+	}
+	if !sent {
+		t.Error("create body lacks tailscale:true")
+	}
+	info, r := call(t, cs, "get_sandbox", map[string]any{"sandbox_id": out["sandbox_id"]})
+	ts, _ := info["tailscale"].(map[string]any)
+	if r.IsError || ts["state"] != "joined" || ts["ip"] == "" {
+		t.Fatalf("get_sandbox tailscale: %v %v", info, r.Content)
+	}
+}
