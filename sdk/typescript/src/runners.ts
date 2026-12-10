@@ -53,6 +53,23 @@ export interface RunnerJob {
   finishedAt?: string | null;
   conclusion?: string | null;
   githubUrl: string;
+  /** `"spot"` for a Tide runner (`runs-on: anona-tide-<size>`), else `"on-demand"`. */
+  capacity?: "on-demand" | "spot" | string;
+  /** The job failed because its Tide runner lost its capacity. */
+  interrupted?: boolean;
+  /** The automatic re-run of an interrupted job, or null. */
+  rerun?: RunnerRerun | null;
+}
+
+/**
+ * An interrupted Tide job's automatic re-run: `pending` until its workflow run
+ * completes, then `requested` (GitHub accepted it), `skipped`, `expired` or
+ * `error`, with `reason` for the last three.
+ */
+export interface RunnerRerun {
+  status: "pending" | "requested" | "skipped" | "expired" | "error" | string;
+  at: string | null;
+  reason?: string;
 }
 
 export interface ListJobsOpts {

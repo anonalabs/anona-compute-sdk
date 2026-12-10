@@ -282,4 +282,6 @@ def _why(code: Optional[str]) -> str:
         return "the sandbox server is starting"
     if code == "sandbox_size_preparing":
         return "the template is being prepared at this size"
+    if code == "spot_capacity_pending":
+        return "Tide capacity is being added"
     return "the service is not ready yet"

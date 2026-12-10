@@ -16,6 +16,11 @@ JOB = {
     "conclusion": None, "githubUrl": "https://github.com/acme/app/actions/runs/1/job/2",
 }
 
+TIDE_JOB = dict(JOB, id="j2", label="anona-tide-small", status="completed", conclusion="failure",
+                capacity="spot", interrupted=True,
+                rerun={"status": "error", "at": "2026-11-21T10:05:00Z",
+                       "reason": "the GitHub App installation has not accepted Actions write"})
+
 
 class Server:
     def __init__(self):
@@ -50,6 +55,8 @@ class Server:
                     return self._send(200, {"jobs": [JOB], "nextCursor": "CUR1"})
                 if path == "/v1/runners/jobs/j1":
                     return self._send(200, JOB)
+                if path == "/v1/runners/jobs/j2":
+                    return self._send(200, TIDE_JOB)
                 return self._send(404, {"message": "job not found"})
 
             def do_POST(self):
@@ -127,3 +134,12 @@ def test_401_is_auth_error(srv, monkeypatch):
 def test_link_url_not_eligible_surfaces_message(runners):
     with pytest.raises(AuthenticationException, match="runners need a paid plan"):
         runners.link_url()
+
+
+def test_tide_job_fields(runners):
+    j = runners.get_job("j2")
+    assert j.capacity == "spot" and j.interrupted is True
+    assert j.rerun is not None and j.rerun.status == "error" and j.rerun.at == "2026-11-21T10:05:00Z"
+    assert "Actions write" in j.rerun.reason
+    std = runners.get_job("j1")
+    assert std.capacity == "on-demand" and std.interrupted is False and std.rerun is None

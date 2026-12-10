@@ -7,7 +7,7 @@ import {
   SandboxError,
 } from "e2b";
 
-async function toError(res: Response): Promise<Error> {
+export async function toError(res: Response): Promise<Error> {
   const text = await res.text();
   let message = text;
   let requestId = res.headers.get("x-request-id") ?? undefined;
@@ -31,6 +31,7 @@ async function request<T>(
   method: string,
   path: string,
   body?: unknown,
+  timeoutMs?: number,
 ): Promise<T | undefined> {
   const headers: Record<string, string> = { ...config.headers };
   if (config.apiKey) headers["X-API-Key"] = config.apiKey;
@@ -39,7 +40,7 @@ async function request<T>(
     method,
     headers,
     body: body === undefined ? undefined : JSON.stringify(body),
-    signal: AbortSignal.timeout(config.requestTimeoutMs || 60_000),
+    signal: AbortSignal.timeout(timeoutMs || config.requestTimeoutMs || 60_000),
   });
   if (!res.ok) throw await toError(res);
   if (res.status === 204) return undefined;
@@ -47,13 +48,17 @@ async function request<T>(
   return text ? (JSON.parse(text) as T) : undefined;
 }
 
-/** POST to `<apiUrl><path>` with the sandbox's API key and return the JSON body. */
+/**
+ * POST to `<apiUrl><path>` with the sandbox's API key and return the JSON body.
+ * `timeoutMs` replaces the connection's request timeout for this call.
+ */
 export async function postJson<T>(
   config: ConnectionConfig,
   path: string,
   body?: unknown,
+  timeoutMs?: number,
 ): Promise<T | undefined> {
-  return request<T>(config, "POST", path, body);
+  return request<T>(config, "POST", path, body, timeoutMs);
 }
 
 /** PUT to `<apiUrl><path>` with the sandbox's API key and return the JSON body. */

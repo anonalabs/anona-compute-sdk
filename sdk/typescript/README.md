@@ -21,7 +21,14 @@ const cert = await sbx.ssh.certificate(publicKeyText);
 console.log(sbx.ssh.config({ identityFile: "~/.ssh/anona_ed25519" }));
 ```
 
-Sizes: `small` (1 vCPU, 2 GiB, 10 GiB disk), `medium` (2, 4 GiB, 20 GiB), `large` (4, 8 GiB, 40 GiB), `xl` (8, 16 GiB, 80 GiB); without one a sandbox runs at its template's own size.
+Sizes: `small` (1 vCPU, 2 GiB, 10 GiB disk), `medium` (2, 4 GiB, 20 GiB), `large` (4, 8 GiB, 40 GiB), `xl` (8, 16 GiB, 80 GiB); without one a sandbox runs at the smallest size its template allows.
+
+Tide (coming soon, not yet available): `Sandbox.create("base", withSpot({ timeoutMs }))` asks for
+half-price Tide capacity. The sandbox can be stopped at any time after a warning, and it cannot be
+paused, forked, snapshotted or resumed. `interruption(await sbx.getInfo())` returns its warning
+state: `level` is `null`, `"risk"` (it may be stopped soon) or `"notice"` (it will be stopped at
+`interruptAt`, about two minutes on, and every process in it has been sent `SIGTERM`).
+`isSpot(info)` says whether it runs on Tide.
 
 Capacity: when every host is full the API answers `503` with `Should-Retry: true` while it starts
 another. `Sandbox.create` and `Sandbox.connect` then wait and retry after each `Retry-After` (held

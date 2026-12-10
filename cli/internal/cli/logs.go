@@ -9,6 +9,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/anonalabs/anona-compute-sdk/cli/internal/api"
+	"github.com/anonalabs/anona-compute-sdk/cli/internal/logtext"
 )
 
 // logPollInterval matches the E2B CLI's follow loop
@@ -28,7 +29,9 @@ through the API (commands started, their exit codes, files read and written),
 kept outside the sandbox where nothing inside it can change it. --source sandbox
 shows the sandbox's own log instead (what its processes printed), and --source
 all shows both; those lines are marked [sandbox] because code inside the
-sandbox can edit or forge them.
+sandbox can edit or forge them. Control characters in a message (\r, \n, \x1b
+and the like) are printed escaped, so one entry is always one line; --json
+prints messages as sent.
 
 --follow keeps polling for new lines until the sandbox ends or you press
 Ctrl-C (exit 0).`,
@@ -58,41 +61,62 @@ Ctrl-C (exit 0).`,
 				return err
 			}
 			id := args[0]
-			// seen holds the entries printed at the cursor's millisecond, so a
-			// repeated query from the same cursor prints nothing twice.
-			seen := map[string]bool{}
+			// cursor is where the next poll starts. It moves to the newest
+			// platform entry printed, but a sandbox entry moves it no further
+			// than the server's clock (less sandboxClockSlack): the guest sets
+			// its own timestamps, and one dated 2099 must not make the gateway
+			// filter out every later platform event. Lines at or after the
+			// cursor come back on the next poll; seen (key -> millisecond)
+			// keeps them from printing twice, and forgets keys the cursor has
+			// passed.
+			seen := map[string]int64{}
 			fetch := func() (int, error) {
 				printed := 0
+				page := cursor
 				for {
-					entries, err := cl.Logs(a.ctx, id, api.LogsParams{Cursor: cursor, Limit: 1000, Level: level, Search: search, Source: source})
+					entries, at, err := cl.LogsAt(a.ctx, id, api.LogsParams{Cursor: page, Limit: 1000, Level: level, Search: search, Source: source})
 					if err != nil {
 						return printed, err
 					}
-					fresh := 0
+					if at.IsZero() {
+						at = time.Now()
+					}
+					trusted := at.Add(-sandboxClockSlack)
 					for _, e := range entries {
-						key := e.Timestamp.Format(time.RFC3339Nano) + "\x00" + e.Level + "\x00" + e.Message
-						if cursor != nil && e.Timestamp.UnixMilli() == cursor.UnixMilli() && seen[key] {
+						key := e.Timestamp.Format(time.RFC3339Nano) + "\x00" + e.Fields["source"] + "\x00" + e.Level + "\x00" + e.Message
+						if _, ok := seen[key]; ok {
 							continue
 						}
-						if cursor == nil || e.Timestamp.UnixMilli() != cursor.UnixMilli() {
-							seen = map[string]bool{}
-						}
-						t := e.Timestamp
-						cursor = &t
-						seen[key] = true
+						seen[key] = e.Timestamp.UnixMilli()
 						a.printLog(e)
-						fresh++
+						printed++
+						t := e.Timestamp
+						if e.Fields["source"] == "sandbox" && t.After(trusted) {
+							t = trusted
+						}
+						if cursor == nil || t.After(*cursor) {
+							cursor = &t
+						}
 					}
-					printed += fresh
 					if len(entries) < 1000 {
-						return printed, nil
+						break
 					}
-					if fresh == 0 {
-						// A full page inside one millisecond: step past it.
-						t := cursor.Add(time.Millisecond)
-						cursor = &t
+					// A full page: ask for the next one from its last entry,
+					// or past a millisecond that alone fills a page.
+					next := entries[len(entries)-1].Timestamp
+					if page != nil && next.UnixMilli() <= page.UnixMilli() {
+						next = page.Add(time.Millisecond)
+					}
+					page = &next
+				}
+				if cursor != nil {
+					for k, ms := range seen {
+						if ms < cursor.UnixMilli() {
+							delete(seen, k)
+						}
 					}
 				}
+				return printed, nil
 			}
 			if _, err := fetch(); err != nil {
 				return err
@@ -152,5 +176,10 @@ func (a *app) printLog(e api.SandboxLogEntry) {
 	if e.Fields["source"] == "sandbox" {
 		mark = "[sandbox] "
 	}
-	fmt.Fprintf(a.stdout, "%s %-5s %s%s\n", e.Timestamp.UTC().Format("2006-01-02T15:04:05.000Z"), strings.ToUpper(e.Level), mark, e.Message)
+	fmt.Fprintf(a.stdout, "%s %-5s %s%s\n", e.Timestamp.UTC().Format("2006-01-02T15:04:05.000Z"), logtext.Escape(strings.ToUpper(e.Level)), mark, logtext.Escape(e.Message))
 }
+
+// sandboxClockSlack is how far behind the server's clock a sandbox entry may
+// move the follow cursor: room for skew between the servers behind the API
+// and the edge that sets the Date header.
+const sandboxClockSlack = 2 * time.Second

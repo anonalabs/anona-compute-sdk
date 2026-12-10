@@ -192,6 +192,19 @@ export class FakeGateway {
       this.snapshots.set(id, { name: (body?.name as string | undefined) ?? null, source: parts[1] ?? "" });
       return this.send(res, 201, this.snapshotJson(id));
     }
+    if (parts[0] === "sandboxes" && parts.length === 3 && parts[2] === "rollback") {
+      // rollback.go: only to a snapshot of the same sandbox.
+      const sid = parts[1] ?? "";
+      if (!this.sandboxes.has(sid)) return this.send(res, 404, { code: 404, message: "sandbox not found" });
+      const ref = body?.snapshotID as string | undefined;
+      if (!ref) return this.send(res, 400, { code: 400, message: "snapshotID is required" });
+      const snap = [...this.snapshots.entries()].find(([id, s]) => id === ref || s.name === ref);
+      if (!snap) return this.send(res, 404, { code: 404, message: `snapshot "${ref}" not found` });
+      if (snap[1].source !== sid) {
+        return this.send(res, 400, { code: 400, message: "a sandbox can be rolled back only to its own snapshots" });
+      }
+      return this.send(res, 200, { sandboxID: sid, snapshotID: snap[0], status: "success" });
+    }
     if (parts[0] === "sandboxes" && parts.length === 3 && parts[2] === "fork") {
       // fork.go: 0 or more seconds, or -1; one result per fork.
       const parent = this.sandboxes.get(parts[1] ?? "");

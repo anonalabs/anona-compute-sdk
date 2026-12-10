@@ -649,16 +649,24 @@ type LogsParams struct {
 
 // Logs calls GET /v2/sandboxes/{sandboxID}/logs with direction=forward.
 func (c *Client) Logs(ctx context.Context, id string, p LogsParams) ([]SandboxLogEntry, error) {
+	out, _, err := c.logs(ctx, id, p, "forward")
+	return out, err
+}
+
+// LogsAt is Logs that also returns the server's clock when it answered, from
+// its Date header (zero when absent).
+func (c *Client) LogsAt(ctx context.Context, id string, p LogsParams) ([]SandboxLogEntry, time.Time, error) {
 	return c.logs(ctx, id, p, "forward")
 }
 
 // LogsBackward asks the same route for the newest lines first, which is what
 // a caller that only wants the tail should ask for.
 func (c *Client) LogsBackward(ctx context.Context, id string, p LogsParams) ([]SandboxLogEntry, error) {
-	return c.logs(ctx, id, p, "backward")
+	out, _, err := c.logs(ctx, id, p, "backward")
+	return out, err
 }
 
-func (c *Client) logs(ctx context.Context, id string, p LogsParams, direction string) ([]SandboxLogEntry, error) {
+func (c *Client) logs(ctx context.Context, id string, p LogsParams, direction string) ([]SandboxLogEntry, time.Time, error) {
 	q := url.Values{}
 	q.Set("direction", direction)
 	if p.Cursor != nil {
@@ -677,8 +685,13 @@ func (c *Client) logs(ctx context.Context, id string, p LogsParams, direction st
 		q.Set("source", p.Source)
 	}
 	var out SandboxLogsV2Response
-	if _, err := c.do(ctx, http.MethodGet, "/v2"+sandboxPath(id, "/logs"), q, nil, &out, http.StatusOK); err != nil {
-		return nil, err
+	resp, err := c.do(ctx, http.MethodGet, "/v2"+sandboxPath(id, "/logs"), q, nil, &out, http.StatusOK)
+	if err != nil {
+		return nil, time.Time{}, err
 	}
-	return out.Logs, nil
+	var at time.Time
+	if resp != nil {
+		at, _ = http.ParseTime(resp.Header.Get("Date"))
+	}
+	return out.Logs, at, nil
 }

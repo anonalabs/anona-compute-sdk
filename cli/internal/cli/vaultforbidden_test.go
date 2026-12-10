@@ -7,6 +7,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -15,10 +16,15 @@ import (
 // words.
 func TestVaultCommandsRefusedByTheGateway(t *testing.T) {
 	const msg = "this API key cannot change network settings or vault secrets; an organization owner or admin does that, in the console or signed in with the CLI"
+	var mu sync.Mutex
 	var got []string
+	reset := func() { mu.Lock(); defer mu.Unlock(); got = nil }
+	sent := func() []string { mu.Lock(); defer mu.Unlock(); return got }
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
+			mu.Lock()
 			got = append(got, r.Method+" "+r.URL.RequestURI())
+			mu.Unlock()
 		}
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusForbidden)
@@ -36,10 +42,10 @@ func TestVaultCommandsRefusedByTheGateway(t *testing.T) {
 		{[]string{"vault", "delete", "K"}, "DELETE /v1/vault/secrets/K"},
 		{[]string{"vault", "delete", "K", "--remove-rules"}, "DELETE /v1/vault/secrets/K?removeRules=true"},
 	} {
-		got = nil
+		reset()
 		r := e.run(c.args...)
-		if r.code == 0 || c.want != "" && (!strings.Contains(r.stderr, msg) || !slices.Equal(got, []string{c.want})) || c.want == "" && got != nil {
-			t.Errorf("%v: code %d, sent %v, stderr %q", c.args, r.code, got, r.stderr)
+		if r.code == 0 || c.want != "" && (!strings.Contains(r.stderr, msg) || !slices.Equal(sent(), []string{c.want})) || c.want == "" && sent() != nil {
+			t.Errorf("%v: code %d, sent %v, stderr %q", c.args, r.code, sent(), r.stderr)
 		}
 	}
 	f := t.TempDir() + "/v"
@@ -51,9 +57,9 @@ func TestVaultCommandsRefusedByTheGateway(t *testing.T) {
 		"vault rotate K --value-file " + f:                        "POST /v1/vault/secrets/K/versions",
 		"vault unbind vlt_aaaaaaaaaaaaaaaaaaaaaaaa":               "DELETE /v1/vault/bindings/vlt_aaaaaaaaaaaaaaaaaaaaaaaa",
 	} {
-		got = nil
-		if r := e.run(strings.Fields(args)...); r.code == 0 || !strings.Contains(r.stderr, msg) || !slices.Equal(got, []string{want}) {
-			t.Errorf("%s: code %d, sent %v, stderr %q", args, r.code, got, r.stderr)
+		reset()
+		if r := e.run(strings.Fields(args)...); r.code == 0 || !strings.Contains(r.stderr, msg) || !slices.Equal(sent(), []string{want}) {
+			t.Errorf("%s: code %d, sent %v, stderr %q", args, r.code, sent(), r.stderr)
 		}
 	}
 }

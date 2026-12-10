@@ -1,4 +1,5 @@
 import {
+  ConnectionConfig,
   type ConnectionOpts,
   Sandbox as E2BSandbox,
   type SandboxApiOpts,
@@ -8,8 +9,10 @@ import {
 
 import { type CapacityWaitOpts, withCapacityWait } from "./capacity.js";
 import { anonaDefaults } from "./config.js";
+import { Help, type AskForHelpOpts, type HelpRequest } from "./help.js";
 import { IdlePause } from "./idle.js";
 import { Live } from "./live.js";
+import { type RollbackOpts, type RollbackResult, rollback } from "./rollback.js";
 import { Ssh } from "./ssh.js";
 import { wireTimeoutMs, withWireTimeout } from "./timeout.js";
 
@@ -119,6 +122,40 @@ export class Sandbox extends E2BSandbox {
    */
   get idlePause(): IdlePause {
     return new IdlePause(this.sandboxId, this.connectionConfig);
+  }
+
+  /** Help requests from outside: `request()`, `get()`, `done()`, `ask()`. */
+  get help(): Help {
+    return new Help(this.sandboxId, this.connectionConfig);
+  }
+
+  /**
+   * Ask a person for help on this sandbox and wait until they mark it done (`status: "done"`) or
+   * `timeoutSeconds` pass. With your API key, from your own code; for the agent inside the sandbox use
+   * `askForHelp` from the package, which needs no key.
+   */
+  askForHelp(opts: AskForHelpOpts): Promise<HelpRequest> {
+    return this.help.ask(opts);
+  }
+
+  /**
+   * Put this running sandbox back to `snapshotId` (an ID or name of a snapshot taken of it), in place.
+   * The sandbox keeps its ID, preview URLs, network rules, metadata and deadline; its memory and disk
+   * become the snapshot's. Files written since are gone and open commands are disconnected. If it fails
+   * partway, the error names a snapshot of the state from just before, which is kept.
+   */
+  rollback(snapshotId: string, opts?: RollbackOpts): Promise<RollbackResult> {
+    return rollback(this.connectionConfig, this.sandboxId, snapshotId, opts);
+  }
+
+  /** `rollback` by sandbox ID, without connecting to the sandbox first. */
+  static rollbackSandbox(
+    sandboxId: string,
+    snapshotId: string,
+    opts?: ConnectionOpts & RollbackOpts,
+  ): Promise<RollbackResult> {
+    const { requestTimeoutMs, ...conn } = opts ?? {};
+    return rollback(new ConnectionConfig(this.resolveOpts(conn)), sandboxId, snapshotId, { requestTimeoutMs });
   }
 
   /** Resolved connection options (for diagnostics and tests). */

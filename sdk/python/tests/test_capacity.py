@@ -67,6 +67,22 @@ def test_waits_out_capacity_then_creates(gateway, clock, key):
     assert "no sandbox capacity" in seen[0].message
 
 
+def test_waits_out_tide_capacity_then_creates(gateway, clock, key):
+    tide = {
+        "code": 503,
+        "error_code": "spot_capacity_pending",
+        "message": "Tide capacity is being added for this sandbox; retry in 30s",
+    }
+    gateway.fail(CREATE, 503, tide, {"Should-Retry": "true", "Retry-After": "30"}, times=3)
+    seen = []
+    sbx = create(gateway, on_capacity_wait=seen.append)
+    assert sbx.sandbox_id == "sbx0001"
+    assert gateway.posts(CREATE) == 4
+    assert all(27 <= d <= 30 for d in clock.sleeps), clock.sleeps
+    assert [w.error_code for w in seen] == ["spot_capacity_pending"] * 3
+    assert _capacity._why("spot_capacity_pending") == "Tide capacity is being added"
+
+
 def test_retry_after_is_held_between_1_and_30_seconds(gateway, clock, key):
     gateway.fail(CREATE, 503, CAPACITY, {"Should-Retry": "true", "Retry-After": "600"})
     gateway.fail(CREATE, 503, CAPACITY, {"Should-Retry": "true", "Retry-After": "0"})

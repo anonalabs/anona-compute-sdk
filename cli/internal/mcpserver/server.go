@@ -14,6 +14,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 	"time"
@@ -25,6 +26,7 @@ import (
 	"github.com/anonalabs/anona-compute-sdk/cli/internal/api"
 	"github.com/anonalabs/anona-compute-sdk/cli/internal/envd"
 	"github.com/anonalabs/anona-compute-sdk/cli/internal/jsoncase"
+	"github.com/anonalabs/anona-compute-sdk/cli/internal/logtext"
 )
 
 // SSHConfig is what get_ssh_config returns.
@@ -782,7 +784,7 @@ func (s *server) getLogs(ctx context.Context, _ *mcp.CallToolRequest, in logsIn)
 	for i := len(entries) - 1; i >= 0; i-- {
 		e := entries[i]
 		out.Lines = append(out.Lines, logLine{Timestamp: e.Timestamp.UTC().Format(time.RFC3339Nano),
-			Level: e.Level, Message: e.Message, Stream: e.Fields["stream"], Source: e.Fields["source"]})
+			Level: logtext.Escape(e.Level), Message: logtext.Escape(e.Message), Stream: e.Fields["stream"], Source: e.Fields["source"]})
 	}
 	return nil, out, nil
 }
@@ -963,6 +965,7 @@ func (s *server) createSandbox(ctx context.Context, _ *mcp.CallToolRequest, in c
 
 func (s *server) killSandbox(ctx context.Context, _ *mcp.CallToolRequest, in idIn) (*mcp.CallToolResult, statusOut, error) {
 	if err := s.cfg.API.KillSandbox(ctx, in.SandboxID); err != nil {
+		s.forgetIfGone(in.SandboxID, err)
 		return nil, statusOut{}, err
 	}
 	s.procs.forget(in.SandboxID)
@@ -972,8 +975,11 @@ func (s *server) killSandbox(ctx context.Context, _ *mcp.CallToolRequest, in idI
 func (s *server) pauseSandbox(ctx context.Context, _ *mcp.CallToolRequest, in idIn) (*mcp.CallToolResult, statusOut, error) {
 	already, err := s.cfg.API.PauseSandbox(ctx, in.SandboxID, true)
 	if err != nil {
+		s.forgetIfGone(in.SandboxID, err)
 		return nil, statusOut{}, err
 	}
+	// A paused sandbox's process streams are gone; drop their records.
+	s.procs.forget(in.SandboxID)
 	st := "paused"
 	if already {
 		st = "already_paused"
@@ -1011,14 +1017,25 @@ func (s *server) extendSandbox(ctx context.Context, _ *mcp.CallToolRequest, in e
 	return nil, detailOut(d), nil
 }
 
+// forgetIfGone drops a sandbox's process records when err says the API does
+// not know the sandbox (404): it timed out or was killed elsewhere.
+func (s *server) forgetIfGone(id string, err error) {
+	var ae *api.Error
+	if errors.As(err, &ae) && ae.Status == http.StatusNotFound {
+		s.procs.forget(id)
+	}
+}
+
 // envdFor looks the sandbox up through the gateway (which checks access)
 // and returns an envd client with the token the gateway issued.
 func (s *server) envdFor(ctx context.Context, id, user string) (*envd.Client, error) {
 	d, err := s.cfg.API.GetSandbox(ctx, id)
 	if err != nil {
+		s.forgetIfGone(id, err)
 		return nil, err
 	}
 	if d.State == "paused" {
+		s.procs.forget(id)
 		return nil, fmt.Errorf("sandbox %s is paused; call resume_sandbox first", id)
 	}
 	if d.EnvdAccessToken == "" {
@@ -1161,6 +1178,7 @@ func (s *server) readProcess(ctx context.Context, _ *mcp.CallToolRequest, in rea
 				Stdout: string(so), Stderr: string(eo), StdoutOffset: sn, StderrOffset: en,
 				MoreOutput: sn < p.stdout.end() || en < p.stderr.end(), DroppedBytes: sd + ed}
 			p.mu.Unlock()
+			s.procs.noteRead(p, !out.MoreOutput)
 			return nil, out, nil
 		}
 		ch := p.changed
