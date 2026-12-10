@@ -1,6 +1,7 @@
 Start linking a GitHub installation (POST /v1/runners/installations/link).
 
-Prints the GitHub URL and opens it in your browser. After you install the app
+Prints the GitHub URL and opens it in your browser (only an https URL on
+github.com; anything else is printed with a warning). After you install the app
 you land on the dashboard, which finishes linking the installation to this
 workspace. The URL carries a signed state and expires after 15 minutes.
 

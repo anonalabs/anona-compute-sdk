@@ -15,6 +15,11 @@ const JOB = {
   githubUrl: "https://github.com/acme/app/actions/runs/1/job/2",
 };
 
+const TIDE_JOB = {
+  ...JOB, id: "j2", label: "anona-tide-small", status: "completed", conclusion: "failure", capacity: "spot", interrupted: true,
+  rerun: { status: "requested", at: "2026-11-21T10:05:00Z" },
+};
+
 let server: Server;
 let paths: string[] = [];
 const VARS = ["E2B_API_KEY", "E2B_DOMAIN", "E2B_API_URL", "ANONA_API_KEY", "ANONA_DOMAIN", "ANONA_API_URL"];
@@ -40,6 +45,7 @@ beforeEach(async () => {
     if (path === "/v1/runners/jobs")
       return send(200, (req.url ?? "").includes("before=CUR1") ? { jobs: [JOB] } : { jobs: [JOB], nextCursor: "CUR1" });
     if (path === "/v1/runners/jobs/j1") return send(200, JOB);
+    if (path === "/v1/runners/jobs/j2") return send(200, TIDE_JOB);
     if (path === "/v1/runners/installations/link")
       return send(403, { code: 403, error_code: "runners_not_eligible", message: "runners need a paid plan" });
     return send(404, { message: "not found" });
@@ -89,6 +95,14 @@ describe("runners", () => {
   it("gets one job; unknown is NotFoundError", async () => {
     expect((await runners.getJob("j1")).id).toBe("j1");
     await expect(runners.getJob("nope")).rejects.toBeInstanceOf(NotFoundError);
+  });
+
+  it("reads a Tide job's capacity, interruption and re-run", async () => {
+    const j = await runners.getJob("j2");
+    expect(j.capacity).toBe("spot");
+    expect(j.interrupted).toBe(true);
+    expect(j.rerun?.status).toBe("requested");
+    expect(j.rerun?.at).toBe("2026-11-21T10:05:00Z");
   });
 
   it("rejects 401 with AuthenticationError", async () => {

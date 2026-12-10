@@ -48,7 +48,7 @@ exactly what you can. A viewer (or --read-only) gets the read-only tools only.`,
 		Args: noArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if httpAddr != "" {
-				if err := checkLoopbackAddr(httpAddr); err != nil {
+				if err := checkLoopbackAddr("--http", "127.0.0.1:8765", mcpListenWhy, httpAddr); err != nil {
 					return err
 				}
 			}
@@ -131,20 +131,24 @@ func (a *app) mcpConfig(cl *api.Client, s config.Settings, readOnly bool) (mcpse
 	return cfg, nil
 }
 
-// checkLoopbackAddr validates --http before anything else runs: HOST:PORT
-// with a loopback host and a numeric port 1-65535, or 0 for any free one (a
-// port name such as "notaport" would otherwise reach the resolver and fail
-// with its "unknown port" error).
-func checkLoopbackAddr(addr string) error {
+// mcpListenWhy is why mcp --http must stay on loopback.
+const mcpListenWhy = "the server acts with your credentials"
+
+// checkLoopbackAddr validates a listen flag (mcp --http, desktop --vnc)
+// before anything else runs: HOST:PORT with a loopback host and a numeric
+// port 1-65535, or 0 for any free one (a port name such as "notaport" would
+// otherwise reach the resolver and fail with its "unknown port" error).
+// example is a valid value for the messages; why says what is at stake.
+func checkLoopbackAddr(flag, example, why, addr string) error {
 	host, port, err := net.SplitHostPort(addr)
 	if err != nil {
-		return usageErr("--http must be HOST:PORT, such as 127.0.0.1:8765, not %q", addr)
+		return usageErr("%s must be HOST:PORT, such as %s, not %q", flag, example, addr)
 	}
 	if n, err := strconv.Atoi(port); err != nil || n < 0 || n > 65535 {
-		return usageErr("--http port must be a number from 1 to 65535 (or 0 for any free port), not %q", port)
+		return usageErr("%s port must be a number from 1 to 65535 (or 0 for any free port), not %q", flag, port)
 	}
 	if ip := net.ParseIP(host); host != "localhost" && (ip == nil || !ip.IsLoopback()) {
-		return usageErr("--http must be a loopback address such as 127.0.0.1:8765: the server acts with your credentials")
+		return usageErr("%s must be a loopback address such as %s: %s", flag, example, why)
 	}
 	return nil
 }
@@ -167,7 +171,7 @@ func loopbackOrigin(origin string) bool {
 }
 
 func (a *app) serveMCPHTTP(srv *mcp.Server, addr string) error {
-	if err := checkLoopbackAddr(addr); err != nil {
+	if err := checkLoopbackAddr("--http", "127.0.0.1:8765", mcpListenWhy, addr); err != nil {
 		return err
 	}
 	token := a.getenv("ANONA_COMPUTE_MCP_TOKEN")

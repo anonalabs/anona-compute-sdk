@@ -44,7 +44,8 @@ func newRunnersConnectCmd(a *app) *cobra.Command {
 		Short: "Install the GitHub App and link it to this workspace",
 		Long: `Start linking a GitHub installation (POST /v1/runners/installations/link).
 
-Prints the GitHub URL and opens it in your browser. After you install the app
+Prints the GitHub URL and opens it in your browser (only an https URL on
+github.com; anything else is printed with a warning). After you install the app
 you land on the dashboard, which finishes linking the installation to this
 workspace. The URL carries a signed state and expires after 15 minutes.`,
 		Args: noArgs,
@@ -63,9 +64,7 @@ workspace. The URL carries a signed state and expires after 15 minutes.`,
 				fmt.Fprintln(a.stdout, u)
 			}
 			if !noBrowser && a.getenv("ANONA_COMPUTE_NO_BROWSER") == "" {
-				if err := openBrowser(u); err != nil {
-					a.logf("Could not open a browser (%v); open the URL yourself.\n", err)
-				}
+				a.openTrustedURL(u, githubOrigin)
 			}
 			return nil
 		},

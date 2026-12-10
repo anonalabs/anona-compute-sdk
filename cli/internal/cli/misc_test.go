@@ -92,6 +92,12 @@ func TestClientSideValidation(t *testing.T) {
 		{[]string{"mcp", "--http", "127.0.0.1:70000"}, "--http port must be a number from 1 to 65535"},
 		{[]string{"mcp", "--http", "nocolon"}, "--http must be HOST:PORT"},
 		{[]string{"mcp", "--http", "0.0.0.0:8765"}, "loopback"},
+		// --vnc serves an unauthenticated VNC server with control of the
+		// desktop, so it must not listen beyond this machine either.
+		{[]string{"desktop", id, "--vnc", "0.0.0.0:5901"}, "--vnc must be a loopback address"},
+		{[]string{"desktop", id, "--vnc", ":5901"}, "--vnc must be a loopback address"},
+		{[]string{"desktop", id, "--vnc", "203.0.113.20:5901"}, "--vnc must be a loopback address"},
+		{[]string{"desktop", id, "--vnc", "5901"}, "--vnc must be HOST:PORT"},
 		{[]string{"pause", id, "--mode", "filesystem"}, "not yet supported"},
 		{[]string{"timeout", id, "0"}, "DURATION is positive"},
 		{[]string{"timeout", id, "-5s"}, ""},

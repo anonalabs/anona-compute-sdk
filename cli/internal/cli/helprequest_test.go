@@ -22,6 +22,31 @@ type helpFake struct {
 	headers []http.Header
 }
 
+// set changes what a GET answers, under the lock the handlers take.
+func (f *helpFake) set(status string, flipAt int, flipTo string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.status, f.flipAt, f.flipTo = status, flipAt, flipTo
+}
+
+func (f *helpFake) getCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.gets
+}
+
+func (f *helpFake) raised() []map[string]any {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]map[string]any(nil), f.posts...)
+}
+
+func (f *helpFake) sentHeaders() []http.Header {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]http.Header(nil), f.headers...)
+}
+
 func newHelpEnv(t *testing.T) (*env, *helpFake) {
 	t.Helper()
 	f := &helpFake{status: "open"}
@@ -115,20 +140,21 @@ func newHelpEnv(t *testing.T) (*env, *helpFake) {
 // From outside, with --sandbox: the caller's own key, and the wait ends when the request is done.
 func TestHelpRequestFromOutsideWaitsForDone(t *testing.T) {
 	e, f := newHelpEnv(t)
-	f.flipAt, f.flipTo = 2, "done"
+	f.set("open", 2, "done")
 	r := e.must("ask-help", "login needed", "--sandbox", "sbx-1", "--message", "MFA", "--wait", "5m")
 	if !strings.Contains(r.stdout, "r-1 done") {
 		t.Fatalf("stdout %q", r.stdout)
 	}
-	if len(f.posts) != 1 || f.posts[0]["reason"] != "login needed" || f.posts[0]["message"] != "MFA" || f.posts[0]["timeoutSeconds"] != float64(300) {
-		t.Fatalf("raised %v", f.posts)
+	posts := f.raised()
+	if len(posts) != 1 || posts[0]["reason"] != "login needed" || posts[0]["message"] != "MFA" || posts[0]["timeoutSeconds"] != float64(300) {
+		t.Fatalf("raised %v", posts)
 	}
 }
 
 // Inside a sandbox: only the platform's token and URL, and no login is needed.
 func TestHelpRequestFromInsideUsesTheSandboxToken(t *testing.T) {
 	e, f := newHelpEnv(t)
-	f.status = "done"
+	f.set("done", 0, "")
 	e.extra["ANONA_COMPUTE_API_KEY"] = ""
 	e.extra["ANONA_HELP_TOKEN"] = "tok"
 	e.extra["ANONA_HELP_URL"] = e.url
@@ -137,7 +163,7 @@ func TestHelpRequestFromInsideUsesTheSandboxToken(t *testing.T) {
 	if !strings.Contains(r.stdout, "r-1 done") {
 		t.Fatalf("stdout %q stderr %q", r.stdout, r.stderr)
 	}
-	for _, h := range f.headers {
+	for _, h := range f.sentHeaders() {
 		if h.Get("X-API-Key") != "" {
 			t.Fatal("an API key was sent from inside the sandbox")
 		}
@@ -152,7 +178,7 @@ func TestHelpRequestFromInsideUsesTheSandboxToken(t *testing.T) {
 // A request that timed out exits 6, so a script can tell it from an error.
 func TestHelpRequestTimedOutExitsSix(t *testing.T) {
 	e, f := newHelpEnv(t)
-	f.status = "timed_out"
+	f.set("timed_out", 0, "")
 	r := e.run("ask-help", "login", "--sandbox", "sbx-1")
 	if r.code != 6 || !strings.Contains(r.stderr, "timed out") {
 		t.Fatalf("exit %d, stderr %q", r.code, r.stderr)
@@ -163,8 +189,8 @@ func TestHelpRequestWaitZeroReturnsAtOnce(t *testing.T) {
 	e, f := newHelpEnv(t)
 	start := time.Now()
 	r := e.must("ask-help", "login", "--sandbox", "sbx-1", "--wait", "0")
-	if !strings.Contains(r.stdout, "r-1 open") || f.gets != 0 || time.Since(start) > 10*time.Second {
-		t.Fatalf("stdout %q gets %d", r.stdout, f.gets)
+	if !strings.Contains(r.stdout, "r-1 open") || f.getCount() != 0 || time.Since(start) > 10*time.Second {
+		t.Fatalf("stdout %q gets %d", r.stdout, f.getCount())
 	}
 	if r := e.run("ask-help", "login", "--sandbox", "sbx-1", "--wait", "5s"); r.code != 2 {
 		t.Fatalf("a --wait under 30s: exit %d", r.code)

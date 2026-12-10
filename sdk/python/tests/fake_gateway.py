@@ -82,6 +82,20 @@ class FakeGateway:
                     name = (body or {}).get("name")
                     gw.snapshots[snap] = {"name": name, "source": parts[1]}
                     return self._send(201, gw.snapshot_json(snap))
+                if parts[0] == "sandboxes" and len(parts) == 3 and parts[2] == "rollback":
+                    if parts[1] not in gw.sandboxes:
+                        return self._send(404, {"code": 404, "message": "sandbox not found"})
+                    ref = (body or {}).get("snapshotID")
+                    if not ref:
+                        return self._send(400, {"code": 400, "message": "snapshotID is required"})
+                    snap = next(
+                        (k for k, v in gw.snapshots.items() if ref in (k, v["name"])), None
+                    )
+                    if snap is None:
+                        return self._send(404, {"code": 404, "message": f"snapshot {ref!r} not found"})
+                    if gw.snapshots[snap]["source"] != parts[1]:
+                        return self._send(400, {"code": 400, "message": "a sandbox can be rolled back only to its own snapshots"})
+                    return self._send(200, {"sandboxID": parts[1], "snapshotID": snap, "status": "success"})
                 if parts[:2] == ["v2", "sandboxes"] and parts[-1] == "connect":
                     sid = parts[2]
                     if sid not in gw.sandboxes:

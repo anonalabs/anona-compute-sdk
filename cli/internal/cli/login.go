@@ -7,8 +7,6 @@ import (
 	"fmt"
 	"net/http"
 	"os"
-	"os/exec"
-	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -86,7 +84,9 @@ func newLoginCmd(a *app) *cobra.Command {
 
 Without flags, anona-compute login starts a device sign-in (RFC 8628): it prints a
 URL and a code, opens the browser, and waits while you sign in to the
-dashboard, check the code, pick the organization and approve. The CLI then
+dashboard, check the code, pick the organization and approve. It opens the
+URL only if it is https on the dashboard's own host (http only for
+localhost); any other URL is printed with a warning, not opened. The CLI then
 holds a dashboard session for this machine and trades it for API tokens
 that last 15 minutes. The session secret is stored in the OS keychain when
 one is available, else in credentials.json (mode 0600) next to config.toml;
@@ -241,27 +241,6 @@ func (a *app) verifyKey(apiURL, key string) (team string, err error) {
 	return team, nil
 }
 
-// openBrowser starts the platform's URL opener; it does not wait for it.
-func openBrowser(url string) error {
-	var cmd *exec.Cmd
-	switch runtime.GOOS {
-	case "darwin":
-		cmd = exec.Command("open", url)
-	case "windows":
-		cmd = exec.Command("rundll32", "url.dll,FileProtocolHandler", url)
-	default:
-		if os.Getenv("DISPLAY") == "" && os.Getenv("WAYLAND_DISPLAY") == "" {
-			return errors.New("no display")
-		}
-		cmd = exec.Command("xdg-open", url)
-	}
-	if err := cmd.Start(); err != nil {
-		return err
-	}
-	go func() { _ = cmd.Wait() }()
-	return nil
-}
-
 func (a *app) loginDevice(org string, noBrowser bool) error {
 	s, err := a.settings()
 	if err != nil {
@@ -280,9 +259,7 @@ func (a *app) loginDevice(org string, noBrowser bool) error {
 			dc.VerificationURIComplete, dc.FormattedCode())
 	}
 	if !noBrowser && a.getenv("ANONA_COMPUTE_NO_BROWSER") == "" {
-		if err := openBrowser(dc.VerificationURIComplete); err != nil {
-			a.logf("Could not open a browser (%v); open the URL yourself.\n", err)
-		} else {
+		if a.openTrustedURL(dc.VerificationURIComplete, s.WebURL) {
 			a.logf("Opened your browser.\n")
 		}
 	}

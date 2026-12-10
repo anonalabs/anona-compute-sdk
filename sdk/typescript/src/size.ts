@@ -24,7 +24,7 @@ export function parseSize(size: string): SandboxSize {
 /**
  * Sandbox create options with a size set:
  * `Sandbox.create("desktop", withSize("large", { timeoutMs: 600_000 }))`.
- * Without a size a sandbox runs at its template's own size; a size below the
+ * Without a size a sandbox runs at the smallest size its template allows; a size below the
  * template's minimum, or not in your plan, is refused with the sizes that
  * would work.
  */

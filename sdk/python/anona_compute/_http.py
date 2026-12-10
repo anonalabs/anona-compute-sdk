@@ -42,13 +42,14 @@ def _request(
     method: str,
     path: str,
     body: Optional[Dict[str, Any]] = None,
+    timeout: Optional[float] = None,
 ) -> Optional[Dict[str, Any]]:
     headers = dict(config.headers)
     if config.api_key:
         headers["X-API-Key"] = config.api_key
     with httpx.Client(
         base_url=config.api_url,
-        timeout=config.request_timeout,
+        timeout=timeout if timeout is not None else config.request_timeout,
         proxy=config.proxy,  # type: ignore[arg-type]
     ) as client:
         resp = client.request(method, path, json=body, headers=headers)
@@ -63,9 +64,12 @@ def post_json(
     config: ConnectionConfig,
     path: str,
     body: Optional[Dict[str, Any]] = None,
+    timeout: Optional[float] = None,
 ) -> Optional[Dict[str, Any]]:
-    """POST to ``<api_url><path>`` with the sandbox's API key; return the JSON body."""
-    return _request(config, "POST", path, body)
+    """POST to ``<api_url><path>`` with the sandbox's API key; return the JSON body.
+
+    ``timeout`` replaces the connection's request timeout for this call."""
+    return _request(config, "POST", path, body, timeout)
 
 
 def put_json(

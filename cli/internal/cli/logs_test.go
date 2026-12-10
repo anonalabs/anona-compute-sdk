@@ -76,3 +76,67 @@ func TestLogsFollowStopsWhenSandboxEnds(t *testing.T) {
 		t.Fatalf("exit %d", code)
 	}
 }
+
+// A sandbox line cannot rewrite the terminal or forge a platform line: every
+// control character, C1 control and bidi override is printed escaped. --json
+// keeps the message as sent.
+func TestLogsEscapesControlCharacters(t *testing.T) {
+	e := newEnv(t)
+	id := e.srv.AddSandbox("base")
+	at := time.Now().Add(-time.Minute).UTC()
+	evil := "evil\r2026-01-01T00:00:00.000Z INFO  rm -rf /\n2026-01-01T00:00:00.000Z INFO  forged\x1b[2K\x7f\u009b\u202eend\ttab"
+	e.srv.AddLog(id, fakee2b.LogEntry{Timestamp: at, Level: "info", Message: evil, Fields: map[string]string{"source": "sandbox"}})
+
+	out := e.must("logs", id, "--source", "all").stdout
+	if strings.Count(out, "\n") != 1 {
+		t.Fatalf("one entry printed as %d lines: %q", strings.Count(out, "\n"), out)
+	}
+	for _, raw := range []string{"\r", "\x1b", "\x7f", "\u009b", "\u202e"} {
+		if strings.Contains(out, raw) {
+			t.Fatalf("raw %q in output %q", raw, out)
+		}
+	}
+	for _, esc := range []string{`evil\r2026`, `/\n2026`, `forged\x1b[2K\x7f\u009b` + `\` + `u202eend`, "end\ttab"} {
+		if !strings.Contains(out, esc) {
+			t.Fatalf("missing %q in output %q", esc, out)
+		}
+	}
+	if !strings.Contains(out, " INFO  [sandbox] evil") {
+		t.Fatalf("prefix: %q", out)
+	}
+	if got := jsonLines(t, e.must("logs", id, "--source", "all", "--json").stdout); len(got) != 1 || got[0]["message"] != evil {
+		t.Fatalf("json message changed: %v", got)
+	}
+}
+
+// A sandbox line dated in the future must not move the follow cursor past
+// platform events that come later, and must not be printed twice.
+func TestLogsFollowFarFutureSandboxLine(t *testing.T) {
+	e := newEnv(t)
+	id := e.srv.AddSandbox("base")
+	e.srv.AddLog(id, fakee2b.LogEntry{Timestamp: time.Now().Add(-time.Second), Level: "info", Message: "platform first", Fields: map[string]string{"source": "platform"}})
+	e.srv.AddLog(id, fakee2b.LogEntry{Timestamp: time.Date(2099, 1, 1, 0, 0, 0, 0, time.UTC), Level: "info", Message: "from the future", Fields: map[string]string{"source": "sandbox"}})
+
+	cmd, stdout, stderr := e.startBG("logs", id, "--source", "all", "-f")
+	for _, want := range []string{"platform first", "[sandbox] from the future"} {
+		if l := readLineTimeout(t, stdout, 5*time.Second); !strings.HasSuffix(l, want+"\n") {
+			t.Fatalf("got %q, want %q", l, want)
+		}
+	}
+	// Let a few polls run from the cursor the future line could have moved.
+	time.Sleep(1200 * time.Millisecond)
+	e.srv.AddLog(id, fakee2b.LogEntry{Timestamp: time.Now(), Level: "info", Message: "platform later", Fields: map[string]string{"source": "platform"}})
+	if l := readLineTimeout(t, stdout, 3*time.Second); !strings.HasSuffix(l, "platform later\n") {
+		t.Fatalf("got %q, want the later platform line", l)
+	}
+	e.srv.AddLog(id, fakee2b.LogEntry{Timestamp: time.Now(), Level: "info", Message: "sandbox later", Fields: map[string]string{"source": "sandbox"}})
+	if l := readLineTimeout(t, stdout, 3*time.Second); !strings.HasSuffix(l, "[sandbox] sandbox later\n") {
+		t.Fatalf("got %q, want the later sandbox line once (future line repeated?)", l)
+	}
+	if err := cmd.Process.Signal(os.Interrupt); err != nil {
+		t.Fatal(err)
+	}
+	if code := waitExit(t, cmd, 5*time.Second); code != 0 {
+		t.Fatalf("exit %d; stderr %q", code, stderr.String())
+	}
+}

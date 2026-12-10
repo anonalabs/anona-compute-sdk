@@ -620,6 +620,11 @@ e2b-desktop SDK. It works on the desktop, agent-desktop and android templates.`,
 			if mode != "live" && mode != "novnc" {
 				return usageErr("--mode must be live or novnc")
 			}
+			if listen != "" {
+				if err := checkLoopbackAddr("--vnc", "127.0.0.1:5901", vncListenWhy, listen); err != nil {
+					return err
+				}
+			}
 			cl, s, err := a.client()
 			if err != nil {
 				return err
@@ -766,8 +771,16 @@ func pngSize(b []byte) (w, h int, ok bool) {
 	return int(binary.BigEndian.Uint32(b[16:20])), int(binary.BigEndian.Uint32(b[20:24])), true
 }
 
+// vncListenWhy is why desktop --vnc must stay on loopback: RFB has no
+// authentication here, and every client that connects is handed a session
+// minted with the caller's credential (control scope unless --view-only).
+const vncListenWhy = "anyone who can reach the port gets the desktop with your access, with no password"
+
 // serveVNC bridges local RFB clients to the sandbox's desktop channel.
 func (a *app) serveVNC(cl *api.Client, id, listen, scope string) error {
+	if err := checkLoopbackAddr("--vnc", "127.0.0.1:5901", vncListenWhy, listen); err != nil {
+		return err
+	}
 	ln, err := net.Listen("tcp", listen)
 	if err != nil {
 		return err

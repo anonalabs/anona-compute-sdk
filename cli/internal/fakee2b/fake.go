@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"os/exec"
@@ -417,7 +418,11 @@ func (s *Server) Sandbox(id string) (Sandbox, bool) {
 	if !ok {
 		return Sandbox{}, false
 	}
-	return *sb, true
+	cp := *sb
+	// The maps are mutated in place by handlers, so a caller must not share them.
+	cp.Metadata = maps.Clone(sb.Metadata)
+	cp.EnvVars = maps.Clone(sb.EnvVars)
+	return cp, true
 }
 
 // AddLog appends a log line to a sandbox.

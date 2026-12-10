@@ -117,7 +117,11 @@ type proc struct {
 	exitCode *int
 	status   string
 	err      string
-	changed  chan struct{} // closed and replaced on every update
+	// exitedAt is when the process stopped (zero while running); drainedAt
+	// is when a read last took the output to its end after that.
+	exitedAt  time.Time
+	drainedAt time.Time
+	changed   chan struct{} // closed and replaced on every update
 }
 
 func (p *proc) notify() {
@@ -126,9 +130,82 @@ func (p *proc) notify() {
 }
 
 // procs tracks background processes by sandbox and PID.
+//
+// Records are bounded: an exited process is dropped procTTL after it exited,
+// or procDrainGrace after a read took its output to the end, whichever is
+// first. At most procCap are kept; past that the longest-exited go first.
+// A running process is never evicted, so the cap can be exceeded while more
+// than procCap are running at once. A sandbox's records are dropped when it
+// is killed or paused through this server or the API reports it gone.
 type procs struct {
-	mu sync.Mutex
-	m  map[string]*proc
+	mu  sync.Mutex
+	m   map[string]*proc
+	now func() time.Time // time.Now when nil; replaced in tests
+}
+
+const (
+	procTTL        = 10 * time.Minute
+	procDrainGrace = time.Minute
+	procCap        = 256
+)
+
+func (ps *procs) clock() time.Time {
+	if ps.now != nil {
+		return ps.now()
+	}
+	return time.Now()
+}
+
+// exitTimes returns when p exited and was last read to the end; done is
+// false for a running process.
+func (p *proc) exitTimes() (exited, drained time.Time, done bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.exitedAt, p.drainedAt, !p.running
+}
+
+// sweepLocked drops exited processes past their retention. ps.mu is held.
+func (ps *procs) sweepLocked() {
+	now := ps.clock()
+	for k, p := range ps.m {
+		exited, drained, done := p.exitTimes()
+		if !done {
+			continue
+		}
+		if now.Sub(exited) >= procTTL || (!drained.IsZero() && now.Sub(drained) >= procDrainGrace) {
+			delete(ps.m, k)
+		}
+	}
+}
+
+// enforceCapLocked evicts the longest-exited processes until at most procCap
+// remain, or only running ones are left. ps.mu is held.
+func (ps *procs) enforceCapLocked() {
+	for len(ps.m) > procCap {
+		var oldestKey string
+		var oldest time.Time
+		for k, p := range ps.m {
+			exited, _, done := p.exitTimes()
+			if done && (oldestKey == "" || exited.Before(oldest)) {
+				oldestKey, oldest = k, exited
+			}
+		}
+		if oldestKey == "" {
+			return
+		}
+		delete(ps.m, oldestKey)
+	}
+}
+
+// noteRead records whether a read of p reached the end of its output.
+func (ps *procs) noteRead(p *proc, atEnd bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if atEnd && !p.running {
+		p.drainedAt = ps.clock()
+	} else {
+		p.drainedAt = time.Time{}
+	}
 }
 
 func procKey(sandbox string, pid uint32) string { return fmt.Sprintf("%s/%d", sandbox, pid) }
@@ -136,6 +213,7 @@ func procKey(sandbox string, pid uint32) string { return fmt.Sprintf("%s/%d", sa
 func (ps *procs) get(sandbox string, pid uint32) *proc {
 	ps.mu.Lock()
 	defer ps.mu.Unlock()
+	ps.sweepLocked()
 	return ps.m[procKey(sandbox, pid)]
 }
 
@@ -152,6 +230,7 @@ func (ps *procs) forget(sandbox string) {
 func (ps *procs) list(sandbox string) []*proc {
 	ps.mu.Lock()
 	defer ps.mu.Unlock()
+	ps.sweepLocked()
 	var out []*proc
 	for _, p := range ps.m {
 		if sandbox == "" || p.sandbox == sandbox {
@@ -172,7 +251,7 @@ func (ps *procs) start(ctx context.Context, ec *envd.Client, sandbox string, req
 		return nil, err
 	}
 	first := make(chan error, 1)
-	p := &proc{sandbox: sandbox, command: command, started: time.Now(), client: ec, running: true, changed: make(chan struct{})}
+	p := &proc{sandbox: sandbox, command: command, started: ps.clock(), client: ec, running: true, changed: make(chan struct{})}
 	go func() {
 		defer cancel()
 		defer stream.Close()
@@ -183,6 +262,7 @@ func (ps *procs) start(ctx context.Context, ec *envd.Client, sandbox string, req
 				p.mu.Lock()
 				if p.running {
 					p.running = false
+					p.exitedAt = ps.clock()
 					if !errors.Is(err, io.EOF) {
 						p.err = err.Error()
 					}
@@ -199,6 +279,8 @@ func (ps *procs) start(ctx context.Context, ec *envd.Client, sandbox string, req
 				p.pid = ev.Start.PID
 				ps.mu.Lock()
 				ps.m[procKey(sandbox, p.pid)] = p
+				ps.sweepLocked()
+				ps.enforceCapLocked()
 				ps.mu.Unlock()
 				gotPID = true
 				first <- nil
@@ -212,6 +294,7 @@ func (ps *procs) start(ctx context.Context, ec *envd.Client, sandbox string, req
 			case ev.End != nil:
 				p.mu.Lock()
 				p.running = false
+				p.exitedAt = ps.clock()
 				code := int(ev.End.ExitCode)
 				p.exitCode = &code
 				p.status = ev.End.Status

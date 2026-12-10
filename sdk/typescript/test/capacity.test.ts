@@ -73,6 +73,19 @@ describe("capacity wait", () => {
     expect(String((seen[0]?.error as Error).message)).toContain("no sandbox capacity is free");
   });
 
+  it("waits out Tide capacity being added, then creates", async () => {
+    const tide = {
+      code: 503,
+      error_code: "spot_capacity_pending",
+      message: "Tide capacity is being added for this sandbox; retry in 30s",
+    };
+    gw.fail(CREATE, 503, tide, { "Should-Retry": "true", "Retry-After": "30" }, 3);
+    const sbx = await create();
+    expect(sbx.sandboxId).toBe("sbx0001");
+    expect(gw.posts(CREATE)).toBe(4);
+    for (const d of sleeps) expect(d).toBeGreaterThanOrEqual(27_000), expect(d).toBeLessThanOrEqual(30_000);
+  });
+
   it("holds Retry-After between 1 and 30 seconds", async () => {
     gw.fail(CREATE, 503, CAPACITY, { "Should-Retry": "true", "Retry-After": "600" });
     gw.fail(CREATE, 503, CAPACITY, { "Should-Retry": "true", "Retry-After": "0" });
