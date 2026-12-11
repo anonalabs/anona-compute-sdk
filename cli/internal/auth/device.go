@@ -83,6 +83,8 @@ type Client struct {
 	WebURL    string // dashboard origin, no trailing slash
 	UserAgent string
 	HTTP      *http.Client
+	// AttemptTimeout bounds each token-mint attempt (default 8 s).
+	AttemptTimeout time.Duration
 }
 
 func (c *Client) http() *http.Client {

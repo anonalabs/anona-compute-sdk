@@ -36,14 +36,14 @@ an API key with the integrations:manage scope.`,
 		Args: noArgs,
 		RunE: func(cmd *cobra.Command, args []string) error { return cmd.Help() },
 	}
-	ts.AddCommand(newTailscaleShowCmd(a), newTailscaleConnectCmd(a), newTailscaleDisconnectCmd(a))
+	ts.AddCommand(newTailscaleShowCmd(a), newTailscaleConnectCmd(a), newTailscaleSSHCmd(a), newTailscaleDisconnectCmd(a))
 	c.AddCommand(ts)
 	return c
 }
 
 func tailscaleView(t *api.TailscaleIntegration) map[string]any {
 	return map[string]any{"connected": t.Connected, "client_id": t.ClientID, "tag": t.Tag,
-		"tailnet": t.Tailnet, "updated_at": t.UpdatedAt}
+		"tailnet": t.Tailnet, "updated_at": t.UpdatedAt, "device_cleanup": t.DeviceCleanup, "ssh": t.SSH}
 }
 
 func (a *app) reportTailscale(t *api.TailscaleIntegration) error {
@@ -62,6 +62,19 @@ func (a *app) reportTailscale(t *api.TailscaleIntegration) error {
 	fmt.Fprintf(tw, "Tailnet\t%s\n", t.Tailnet)
 	if t.UpdatedAt != "" {
 		fmt.Fprintf(tw, "Updated\t%s\n", t.UpdatedAt)
+	}
+	switch {
+	case t.DeviceCleanup == nil:
+		fmt.Fprintf(tw, "Device cleanup\tnot checked yet\n")
+	case *t.DeviceCleanup:
+		fmt.Fprintf(tw, "Device cleanup\ton\n")
+	default:
+		fmt.Fprintf(tw, "Device cleanup\toff: add Devices Core (write) to the trust credential, then connect again\n")
+	}
+	if t.SSH {
+		fmt.Fprintf(tw, "Tailscale SSH\ton for new sandboxes\n")
+	} else {
+		fmt.Fprintf(tw, "Tailscale SSH\toff\n")
 	}
 	return tw.Flush()
 }
@@ -171,6 +184,42 @@ func (a *app) readTailscaleSecret() (string, error) {
 		return v, nil
 	}
 	return "", usageErr("no client secret: pipe it in, or set %s", tailscaleSecretEnv)
+}
+
+func newTailscaleSSHCmd(a *app) *cobra.Command {
+	return &cobra.Command{
+		Use:   "ssh on|off",
+		Short: "Turn Tailscale SSH on or off for new sandboxes",
+		Long: `Turn Tailscale SSH on or off for sandboxes created from now on
+(PATCH /v1/integrations/tailscale). With it on, "ssh user@<tailnet address>"
+from your own devices logs in to a sandbox.
+
+Your Tailscale policy decides who may log in, and as which user: until it has an
+"ssh" rule whose dst is the team's tag, nobody can. Sandboxes already running
+keep what they joined with.`,
+		Example:   `  anona-compute integrations tailscale ssh on`,
+		Args:      cobra.ExactArgs(1),
+		ValidArgs: []string{"on", "off"},
+		RunE: func(cmd *cobra.Command, args []string) error {
+			var on bool
+			switch args[0] {
+			case "on":
+				on = true
+			case "off":
+			default:
+				return usageErr("want on or off, got %q", args[0])
+			}
+			cl, _, err := a.client()
+			if err != nil {
+				return err
+			}
+			t, err := cl.SetTailscaleSSH(a.ctx, on)
+			if err != nil {
+				return err
+			}
+			return a.reportTailscale(t)
+		},
+	}
 }
 
 func newTailscaleDisconnectCmd(a *app) *cobra.Command {

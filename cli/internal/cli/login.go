@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -59,6 +60,9 @@ func (a *app) forgetSession(s config.Settings, p *config.Profile, revoke bool) (
 		return false, err
 	}
 	secret, lerr := st.Load(p.CredentialStore, s.Profile)
+	if lerr == nil {
+		auth.ClearTokenCache(filepath.Join(filepath.Dir(st.FilePath), "token-cache.json"), s.WebURL, secret)
+	}
 	if revoke && lerr == nil {
 		ctx, cancel := context.WithTimeout(a.ctx, 15*time.Second)
 		revoked, err = a.dashboard(s).Logout(ctx, secret)

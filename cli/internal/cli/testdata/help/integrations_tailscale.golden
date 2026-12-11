@@ -12,6 +12,7 @@ Available Commands:
   connect     Connect a Tailscale OAuth client
   disconnect  Disconnect Tailscale
   show        Show the Tailscale connection
+  ssh         Turn Tailscale SSH on or off for new sandboxes
 
 Flags:
   -h, --help   help for tailscale

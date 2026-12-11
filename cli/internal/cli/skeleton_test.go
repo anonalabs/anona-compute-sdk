@@ -16,7 +16,7 @@ func TestHelpGolden(t *testing.T) {
 		{"timeout"}, {"rename"}, {"fork"}, {"exec"}, {"run"}, {"logs"},
 		{"whoami"}, {"keys"}, {"connect"}, {"ssh"}, {"scp"}, {"view"}, {"desktop"}, {"template"}, {"template", "build"},
 		{"limits"}, {"push"}, {"recover"}, {"rollback"}, {"mcp"}, {"sandbox"}, {"doctor"}, {"output"}, {"ps"}, {"usage"}, {"preview"}, {"network"},
-		{"integrations"}, {"integrations", "tailscale"}, {"integrations", "tailscale", "show"}, {"integrations", "tailscale", "connect"}, {"integrations", "tailscale", "disconnect"},
+		{"integrations"}, {"integrations", "tailscale"}, {"integrations", "tailscale", "show"}, {"integrations", "tailscale", "connect"}, {"integrations", "tailscale", "ssh"}, {"integrations", "tailscale", "disconnect"},
 		{"vault"}, {"vault", "list"}, {"vault", "create"}, {"vault", "rotate"},
 		{"vault", "allowed-hosts"}, {"vault", "delete"}, {"vault", "unbind"}, {"vault", "reconnect"},
 		{"runners"}, {"runners", "connect"}, {"runners", "status"}, {"runners", "jobs"}, {"runners", "job"}, {"runners", "disconnect"},
