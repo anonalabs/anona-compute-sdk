@@ -2,6 +2,7 @@ package cli_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -113,5 +114,42 @@ func TestTailscaleConnectFromEnv(t *testing.T) {
 	r := e.runIn("", "integrations", "tailscale", "connect", "--client-id", "k")
 	if got != "from-env" || r.code == 0 || !strings.Contains(r.stderr, "Tailscale refused the client: bad secret") {
 		t.Fatalf("secret %q, %+v", got, r)
+	}
+}
+
+// ssh on|off sends PATCH {"ssh": ...} and reports the new setting; anything
+// else is a usage error that reaches no server.
+func TestTailscaleSSH(t *testing.T) {
+	var mu sync.Mutex
+	var bodies []string
+	mux := http.NewServeMux()
+	mux.HandleFunc("PATCH /v1/integrations/tailscale", func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		var in struct{ SSH bool }
+		_ = json.Unmarshal(b, &in)
+		mu.Lock()
+		bodies = append(bodies, strings.TrimSpace(string(b)))
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprintf(w, `{"connected":true,"clientId":"k123","tag":"tag:anona","tailnet":"-","ssh":%t}`, in.SSH)
+	})
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	e := newEnv(t)
+	e.extra["ANONA_COMPUTE_API_URL"] = srv.URL
+
+	if out := e.must("integrations", "tailscale", "ssh", "on").stdout; !strings.Contains(out, "on for new sandboxes") {
+		t.Errorf("ssh on: %q", out)
+	}
+	if out := e.must("integrations", "tailscale", "ssh", "off", "--json").stdout; !strings.Contains(out, `"ssh":false`) {
+		t.Errorf("ssh off json: %q", out)
+	}
+	if r := e.run("integrations", "tailscale", "ssh", "maybe"); r.code == 0 {
+		t.Error("ssh maybe accepted")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(bodies) != 2 || bodies[0] != `{"ssh":true}` || bodies[1] != `{"ssh":false}` {
+		t.Errorf("PATCH bodies %q", bodies)
 	}
 }

@@ -210,7 +210,7 @@ func (a *app) sessionTokens(s config.Settings) (*auth.TokenSource, error) {
 	if err != nil {
 		return nil, &exitError{code: ExitAuth, err: err}
 	}
-	return &auth.TokenSource{Client: a.dashboard(s), Session: secret, Org: s.Org}, nil
+	return &auth.TokenSource{Client: a.dashboard(s), Session: secret, Org: s.Org, CacheFile: filepath.Join(filepath.Dir(st.FilePath), "token-cache.json")}, nil
 }
 
 // apiKeyRE is the format any key must have to be sent (what the gateway's

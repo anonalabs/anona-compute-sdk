@@ -13,6 +13,11 @@ type TailscaleIntegration struct {
 	Tag       string `json:"tag,omitempty"`
 	Tailnet   string `json:"tailnet,omitempty"`
 	UpdatedAt string `json:"updatedAt,omitempty"`
+	// DeviceCleanup is whether ended sandboxes' devices are removed at once
+	// (the client has the Devices Core scope); nil while not yet known.
+	DeviceCleanup *bool `json:"deviceCleanup"`
+	// SSH is whether new sandboxes run Tailscale SSH.
+	SSH bool `json:"ssh"`
 }
 
 // GetTailscaleIntegration reads the team's Tailscale connection.
@@ -36,6 +41,19 @@ func (c *Client) PutTailscaleIntegration(ctx context.Context, clientID, clientSe
 	}{clientID, clientSecret, tag, tailnet}
 	var out TailscaleIntegration
 	if _, err := c.do(ctx, http.MethodPut, "/v1/integrations/tailscale", nil, body, &out, http.StatusOK); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// SetTailscaleSSH turns Tailscale SSH on or off for sandboxes created from
+// now on (PATCH; 409 when Tailscale is not connected).
+func (c *Client) SetTailscaleSSH(ctx context.Context, on bool) (*TailscaleIntegration, error) {
+	body := struct {
+		SSH bool `json:"ssh"`
+	}{on}
+	var out TailscaleIntegration
+	if _, err := c.do(ctx, http.MethodPatch, "/v1/integrations/tailscale", nil, body, &out, http.StatusOK); err != nil {
 		return nil, err
 	}
 	return &out, nil
