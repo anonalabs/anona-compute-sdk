@@ -153,3 +153,53 @@ func TestTailscaleSSH(t *testing.T) {
 		t.Errorf("PATCH bodies %q", bodies)
 	}
 }
+
+// info shows the gateway's tailscale.error for a sandbox that is not failed
+// (a joined sandbox's rebuild warning) on its own row, keeps it in --json, and
+// adds no row when it is unset.
+func TestTailscaleInfoShowsError(t *testing.T) {
+	const warn = "joined without Tailscale SSH: this template was built before Anona Compute supported it; rebuild the template"
+	details := map[string]string{
+		"sbx-warn": `{"tailscale":{"state":"joined","ip":"100.64.0.9","hostname":"anona-sbx-warn","error":"` + warn + `"}}`,
+		"sbx-ok":   `{"tailscale":{"state":"joined","ip":"100.64.0.9","hostname":"anona-sbx-ok"}}`,
+		"sbx-fail": `{"tailscale":{"state":"failed","error":"key   refused"}}`,
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /sandboxes/{id}", func(w http.ResponseWriter, r *http.Request) {
+		id := r.PathValue("id")
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprintf(w, `{"templateID":"base","sandboxID":%q,"clientID":"c","startedAt":"2026-12-10T00:00:00Z","endAt":"2026-12-10T01:00:00Z","envdVersion":"0.1","cpuCount":2,"memoryMB":1024,"diskSizeMB":4096,"state":"running",%s`,
+			id, strings.TrimPrefix(details[id], "{"))
+	})
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	e := newEnv(t)
+	e.extra["ANONA_COMPUTE_API_URL"] = srv.URL
+
+	info := e.must("info", "sbx-warn").stdout
+	if !strings.Contains(info, "joined 100.64.0.9 (anona-sbx-warn)") || !strings.Contains(info, "Tailscale note") || !strings.Contains(info, warn) {
+		t.Errorf("info lacks the warning row: %s", info)
+	}
+	var v struct {
+		Tailscale map[string]string `json:"tailscale"`
+	}
+	if err := json.Unmarshal([]byte(e.must("info", "sbx-warn", "--json").stdout), &v); err != nil {
+		t.Fatal(err)
+	}
+	if v.Tailscale["state"] != "joined" || v.Tailscale["error"] != warn {
+		t.Errorf("info --json tailscale: %v", v.Tailscale)
+	}
+
+	if info := e.must("info", "sbx-ok").stdout; strings.Contains(info, "Tailscale note") {
+		t.Errorf("note row without an error: %s", info)
+	}
+	if out := e.must("info", "sbx-ok", "--json").stdout; strings.Contains(out, `"error"`) {
+		t.Errorf("--json has an error key without one: %s", out)
+	}
+
+	// A failed join already carries the error in its own row; no duplicate.
+	info = e.must("info", "sbx-fail").stdout
+	if !strings.Contains(info, "failed: key refused") || strings.Contains(info, "Tailscale note") {
+		t.Errorf("failed info: %s", info)
+	}
+}

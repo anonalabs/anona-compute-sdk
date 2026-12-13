@@ -23,7 +23,7 @@ Usage:
   anona-compute network SANDBOX_ID [flags]
 
 Flags:
-      --allow-out stringArray   host the sandbox may reach (repeatable); with --no-internet this is the allow-list
+      --allow-out stringArray   host or address the sandbox may reach (repeatable); with --no-internet this is the allow-list: a host name on ports 80 and 443 only, an address on every port
       --deny-out stringArray    IPv4 address or CIDR the sandbox may not reach (repeatable)
   -h, --help                    help for network
       --internet                give the sandbox internet access

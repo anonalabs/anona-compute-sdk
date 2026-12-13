@@ -246,7 +246,7 @@ func (o *createOpts) register(c *cobra.Command) {
 	f.BoolVar(&o.autoPause, "auto-pause", false, "pause instead of delete when the timeout ends")
 	f.StringVar(&o.idlePause, "idle-pause", "",
 		"pause the sandbox after this long with nothing using it (e.g. 15m, 1h, 2d, up to 7d); \"off\" disables it, including any idle pause the platform gives by default. A duration also makes the timeout pause the sandbox instead of deleting it, as --auto-pause does")
-	f.StringArrayVar(&o.allowOut, "allow-out", nil, "host the sandbox may reach (repeatable); with --no-internet this is the allow-list")
+	f.StringArrayVar(&o.allowOut, "allow-out", nil, "host or address the sandbox may reach (repeatable); with --no-internet this is the allow-list: a host name on ports 80 and 443 only, an address on every port")
 	f.StringArrayVar(&o.vaultInject, "vault-inject", nil,
 		"inject a vault secret into requests to a host: HOST:HEADER=[bearer:|basic:]SECRET (repeatable)")
 	f.StringVar(&o.networkFile, "network-file", "", "JSON egress policy for the sandbox (\"-\" reads stdin); replaces the flags above")
@@ -734,6 +734,17 @@ func tailscaleLine(t *api.TailscaleStatus) string {
 	return t.State
 }
 
+// tailscaleNote is the gateway's error for a sandbox not in the failed state,
+// where tailscaleLine leaves it out: a joined sandbox's warning (such as a
+// template too old for Tailscale SSH, which must be rebuilt) or why a left
+// device could not be removed. Empty when there is none.
+func tailscaleNote(t *api.TailscaleStatus) string {
+	if t == nil || t.State == "failed" {
+		return ""
+	}
+	return strings.Join(strings.Fields(t.Error), " ")
+}
+
 func newInfoCmd(a *app) *cobra.Command {
 	return &cobra.Command{
 		Use:   "info SANDBOX_ID",
@@ -776,6 +787,9 @@ func newInfoCmd(a *app) *cobra.Command {
 			}
 			if line := tailscaleLine(v.Tailscale); line != "" {
 				fmt.Fprintf(tw, "Tailscale\t%s\n", line)
+			}
+			if note := tailscaleNote(v.Tailscale); note != "" {
+				fmt.Fprintf(tw, "Tailscale note\t%s\n", note)
 			}
 			fmt.Fprintf(tw, "CPU\t%d\n", v.CPUCount)
 			fmt.Fprintf(tw, "Memory\t%d MiB\n", v.MemoryMB)

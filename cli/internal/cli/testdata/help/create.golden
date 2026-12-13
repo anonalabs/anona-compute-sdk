@@ -32,7 +32,7 @@ Aliases:
   create, new
 
 Flags:
-      --allow-out stringArray      host the sandbox may reach (repeatable); with --no-internet this is the allow-list
+      --allow-out stringArray      host or address the sandbox may reach (repeatable); with --no-internet this is the allow-list: a host name on ports 80 and 443 only, an address on every port
       --auto-pause                 pause instead of delete when the timeout ends
       --capacity-wait duration     how long a create waits while the server has no capacity yet, e.g. a host is starting (0 = do not wait; env ANONA_COMPUTE_CAPACITY_WAIT) (default 10m0s)
       --count int                  number of sandboxes to create (1-100) (default 1)
