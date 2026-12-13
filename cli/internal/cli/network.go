@@ -87,7 +87,7 @@ made its network settings a ceiling also refuses a policy past them.`,
 	f := c.Flags()
 	f.BoolVar(&internet, "internet", false, "give the sandbox internet access")
 	f.BoolVar(&noInternet, "no-internet", false, "take the sandbox's internet access away")
-	f.StringArrayVar(&allowOut, "allow-out", nil, "host the sandbox may reach (repeatable); with --no-internet this is the allow-list")
+	f.StringArrayVar(&allowOut, "allow-out", nil, "host or address the sandbox may reach (repeatable); with --no-internet this is the allow-list: a host name on ports 80 and 443 only, an address on every port")
 	f.StringArrayVar(&denyOut, "deny-out", nil, "IPv4 address or CIDR the sandbox may not reach (repeatable)")
 	f.StringVar(&networkFile, "network-file", "", "JSON network policy (\"-\" reads stdin); replaces the flags above")
 	return c
