@@ -1194,8 +1194,10 @@ A sandbox can have both.
 
 What counts as use, restarting the clock: a request to any of the sandbox's
 ports (except envd's /health), an open terminal, live view, SSH session or byte
-pipe, and any process envd started that is still running. CPU the guest burns on
-its own does not count, so a sandbox busy on work it started itself still pauses.
+pipe, and any process envd started that is still running. Work counts too: in
+every minute of the idle time (the last 30 minutes of it, at most) the sandbox
+must stay under 5% of one vCPU, 8 KiB/s of network and 64 KiB/s of disk, so a
+background build nobody is watching keeps it running.
 
 Resume it with "anona-compute resume SANDBOX_ID".`,
 		Args: exactArgs(2, "SANDBOX_ID DURATION"),
