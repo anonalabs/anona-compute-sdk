@@ -194,7 +194,7 @@ Tools:
 | `whoami` | user, organization and role (or the masked API key) |
 | `list_sandboxes`, `get_sandbox` | state, template, size, end time (absent = no limit), metadata |
 | `list_templates` | the organization's own templates: names, build status, CPU and memory |
-| `create_sandbox` | template, `timeout_seconds` (`-1` = no limit), `internet` on/off, metadata, env vars, auto-pause, `idle_pause_minutes` |
+| `create_sandbox` | template, `timeout_seconds` (`-1` = no limit), `internet` on/off, metadata, env vars, `auto_pause`, `idle_pause_minutes`, `tailscale` |
 | `kill_sandbox`, `pause_sandbox`, `resume_sandbox`, `extend_sandbox` | lifecycle; extend takes `-1` for no limit |
 | `run_command` | runs `bash -l -c`, returns stdout, stderr, exit code; `timeout_seconds` (default 60) |
 | `start_process`, `read_process_output`, `kill_process` | background processes; output read by offset, optional wait |
@@ -206,13 +206,16 @@ Tools:
 | `get_usage` | usage and cost for a billing period (meters, totals, projection, top sandboxes) |
 | `get_ssh_config` | signs a 10-minute SSH certificate and returns an ssh_config block |
 | `desktop_screenshot` | PNG of the desktop template's X display (image content) |
+| `request_help` | asks a person for help on a sandbox; returns a `request_id` |
+| `help_request_status` | reads a help request: `open`, `done` or `timed_out`; `wait_seconds` up to 50 |
 
 Internet access is set at creation only (`create_sandbox`'s `internet`, or `--no-internet` on `anona-compute create`/`run`). `get_sandbox` and `list_sandboxes` do not return it.
 
 Every call goes to the gateway with your credential, so the gateway's tenant,
 role and API key scope checks decide what works: another organization's
 sandbox is "not found", and a key without `sandboxes:use` cannot run commands.
-A viewer gets only `whoami`, `list_sandboxes`, `get_sandbox`, `list_templates`, `get_usage`
+A viewer gets only `whoami`, `list_sandboxes`, `get_sandbox`, `list_templates`,
+`get_sandbox_logs`, `get_sandbox_metrics`, `get_usage`, `help_request_status`
 and view-only `get_live_view_url`. Background process output is kept by the MCP server
 process (last 4 MiB per stream), so it is lost when the agent restarts it.
 

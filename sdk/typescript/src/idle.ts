@@ -13,9 +13,10 @@
  * What counts as use, restarting the clock: any
  * request to any of the sandbox's ports except envd's `GET /health`; an open live
  * view, terminal, SSH session or byte pipe; and any process envd started that is
- * still running. Not counted: CPU burned inside the guest by something envd did
- * not start, outbound traffic the sandbox makes itself, and API calls *about* the
- * sandbox. A sandbox busy on work it started by itself will still pause.
+ * still running. Work counts too: in every minute of the idle time (the last 30
+ * minutes of it, at most) the sandbox must stay under 5% of one vCPU, 8 KiB/s of
+ * network and 64 KiB/s of disk, so a background build nobody is watching keeps it
+ * running. API calls *about* the sandbox do not count.
  *
  * Where the platform pauses idle sandboxes by default, a new sandbox pauses
  * after 15 idle minutes (or the team's idle time) and resumes by itself on the
