@@ -66,7 +66,7 @@ func TestSpotCreateListInfo(t *testing.T) {
 // --spot and --capacity are not create or run flags.
 func TestCreateRejectsCapacityFlags(t *testing.T) {
 	e := newEnv(t)
-	for _, args := range [][]string{{"create", "--spot"}, {"create", "--capacity", "tide"}, {"run", "--spot", "true"}} {
+	for _, args := range [][]string{{"create", "--spot"}, {"create", "--capacity", "other"}, {"run", "--spot", "true"}} {
 		want := 2
 		if args[0] == "run" {
 			want = 125 // run passes the remote status through and uses 125 for its own failures
