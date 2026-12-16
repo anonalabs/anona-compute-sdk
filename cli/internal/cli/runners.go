@@ -116,18 +116,6 @@ reason instead of snippets.`,
 			for _, s := range inst.AllowedSizes {
 				fmt.Fprintf(a.stdout, "  runs-on: anona-%s\n", s)
 			}
-			var tide []string
-			for _, s := range inst.AllowedSizes {
-				if s != "xl" { // Tide does not offer XL
-					tide = append(tide, s)
-				}
-			}
-			if len(tide) > 0 {
-				fmt.Fprintln(a.stdout, "\nOn Tide (half price; a job stopped when its capacity is reclaimed is re-run):")
-				for _, s := range tide {
-					fmt.Fprintf(a.stdout, "  runs-on: anona-tide-%s\n", s)
-				}
-			}
 			return nil
 		},
 	}
@@ -196,15 +184,15 @@ read the next page. With --json the result is {"jobs": [...], "next_cursor":
 	return c
 }
 
-// jobSize is the size, marked when the job ran on Tide.
+// jobSize is the size, marked when the job ran on spot capacity.
 func jobSize(j api.RunnerJob) string {
 	if j.Capacity == "spot" {
-		return j.Size + " (tide)"
+		return j.Size + " (spot)"
 	}
 	return j.Size
 }
 
-// jobStatus is the status, marked when the job was interrupted on Tide.
+// jobStatus is the status, marked when the job was interrupted.
 func jobStatus(j api.RunnerJob) string {
 	if j.Interrupted {
 		return j.Status + " (interrupted)"
@@ -239,7 +227,7 @@ func newRunnersJobCmd(a *app) *cobra.Command {
 		Use:   "job <id>",
 		Short: "Show one runner job",
 		Long: "Show one runner job (GET /v1/runners/jobs/{id}), including the sandbox it ran in, its GitHub URL, " +
-			"its capacity (standard or tide) and, for a job interrupted on Tide, its automatic re-run.",
+			"its capacity (on-demand or spot) and, for an interrupted job, its automatic re-run.",
 		Args: exactArgs(1, "<id>"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cl, _, err := a.client()
@@ -273,13 +261,13 @@ func newRunnersJobCmd(a *app) *cobra.Command {
 			row("label", j.Label)
 			row("size", j.Size)
 			if j.Capacity == "spot" {
-				row("capacity", "tide")
+				row("capacity", "spot")
 			} else {
-				row("capacity", "standard")
+				row("capacity", "on-demand")
 			}
 			row("status", j.Status)
 			if j.Interrupted {
-				row("interrupted", "yes: its Tide capacity was reclaimed")
+				row("interrupted", "yes: its capacity was reclaimed")
 			}
 			row("rerun", rerunText(*j))
 			// A reason is a failure on refused, failed and cancelled rows, a

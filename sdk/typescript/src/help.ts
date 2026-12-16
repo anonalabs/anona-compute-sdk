@@ -37,6 +37,22 @@ export interface HelpRequest {
   expiresAt: string;
   resolvedAt?: string | null;
   resolvedBy?: string;
+  createdAt?: string;
+  sandboxName?: string;
+  /**
+   * Opens the sandbox's live view with control, so whoever holds it can drive the sandbox: treat it as a
+   * secret. Only the answer to a create has it. It is not enumerable, so it stays out of `console.log`,
+   * `JSON.stringify` and spreads; read it by name.
+   */
+  readonly liveViewUrl?: string;
+}
+
+function toHelpRequest(raw: unknown): HelpRequest {
+  const { liveViewUrl, ...rest } = (raw ?? {}) as HelpRequest;
+  if (typeof liveViewUrl === "string" && liveViewUrl) {
+    Object.defineProperty(rest, "liveViewUrl", { value: liveViewUrl, enumerable: false });
+  }
+  return rest;
 }
 
 export interface AskForHelpOpts {
@@ -107,18 +123,18 @@ export class Help {
   /** Raise a request and return at once. */
   async request(opts: AskForHelpOpts): Promise<HelpRequest> {
     const t = check(opts);
-    return (await postJson<HelpRequest>(this.config, this.path, body(opts, t))) as HelpRequest;
+    return toHelpRequest(await postJson<HelpRequest>(this.config, this.path, body(opts, t)));
   }
 
   /** Read a request; `waitSeconds` (at most 50) long-polls while it is open. */
   async get(requestId: string, waitSeconds = 0): Promise<HelpRequest> {
     const q = waitSeconds ? `?wait=${Math.floor(waitSeconds)}` : "";
-    return (await getJson<HelpRequest>(this.config, `${this.path}/${encodeURIComponent(requestId)}${q}`)) as HelpRequest;
+    return toHelpRequest(await getJson<HelpRequest>(this.config, `${this.path}/${encodeURIComponent(requestId)}${q}`));
   }
 
   /** Mark a request done, which releases the agent waiting on it. Needs a key allowed to manage integrations. */
   async done(requestId: string): Promise<HelpRequest> {
-    return (await postJson<HelpRequest>(this.config, `${this.path}/${encodeURIComponent(requestId)}/done`, {})) as HelpRequest;
+    return toHelpRequest(await postJson<HelpRequest>(this.config, `${this.path}/${encodeURIComponent(requestId)}/done`, {}));
   }
 
   /** Raise a request and, unless `wait` is false, wait until a person marks it done or `timeoutSeconds` pass. */
@@ -205,7 +221,7 @@ export async function askForHelp(opts: AskForHelpOpts & InsideOpts): Promise<Hel
       signal: AbortSignal.timeout((POLL_SECONDS + 20) * 1000),
     });
     if (!res.ok) throw await toError(res);
-    return (await res.json()) as HelpRequest;
+    return toHelpRequest(await res.json());
   };
   const first = await call("POST", "/v1/sandbox-help/requests", body(opts, t));
   if (opts.wait === false) return first;

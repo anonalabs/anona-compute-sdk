@@ -19,7 +19,7 @@ func TestSnapshotCommands(t *testing.T) {
 		t.Fatalf("snapshot create body: %v", body)
 	}
 
-	lines := jsonLines(t, e.must("snapshot", "list", "--json").stdout)
+	lines := jsonList(t, e.must("snapshot", "list", "--json").stdout)
 	if len(lines) != 1 {
 		t.Fatalf("list --json: %v", lines)
 	}

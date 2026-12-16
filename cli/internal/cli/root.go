@@ -44,7 +44,8 @@ const (
 // annotationExit marks commands that pass a remote exit status through.
 const annotationExit = "anona-compute/exit-codes"
 
-// exitCodesHelp is the exit-code table, in the root help and exec's.
+// exitCodesHelp is the exit-code table, in the root help and exec's. The root
+// help adds code 6 (rootExitCodesHelp), which only ask-help returns.
 const exitCodesHelp = `Exit codes:
   0    success
   1    general error
@@ -56,6 +57,10 @@ const exitCodesHelp = `Exit codes:
   (0-255; 130 after Ctrl-C) and exit 125 when anona-compute itself failed,
   for any of the reasons 1-5 above; their --json error keeps that detailed
   code in "cli_code".`
+
+// rootExitCodesHelp is exitCodesHelp with code 6, ask-help's, after code 5.
+var rootExitCodesHelp = strings.Replace(exitCodesHelp, "\n  exec and run pass",
+	"\n  6    ask-help only: nobody answered before --wait, or the request expired\n  exec and run pass", 1)
 
 // exitError carries an explicit exit code. remote marks a status that came
 // from the sandbox (or stands for one, such as 130 after Ctrl-C), which exec
@@ -329,9 +334,9 @@ anona-compute doctor checks the whole chain.
 
 JSON output:
   --json (or -o json) prints JSON on stdout. A list command (list, ps,
-  template list, config list) prints one array, [] when there is nothing to
-  list; other commands print one object per line. Every key is
-  snake_case (sandbox_id, template_id, cpu_count, api_url), as in the MCP
+  template list, config list, snapshot list, ask-help list) prints one
+  array, [] when there is nothing to list; other commands print one object
+  per line. Every key is snake_case (sandbox_id, template_id, cpu_count, api_url), as in the MCP
   server's tools; keys inside metadata, envs and log fields are yours and are
   printed as given. An error is one object on stderr:
     {"error":{"message":"...","exit_code":N,"status":404,
@@ -339,7 +344,7 @@ JSON output:
   status, error_code and request_id appear when known; a failure with no
   HTTP answer has error_code "network_error" or "timeout".
 
-` + exitCodesHelp,
+` + rootExitCodesHelp,
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		Args:          noArgs,
@@ -359,7 +364,6 @@ JSON output:
 	root.SetFlagErrorFunc(func(c *cobra.Command, err error) error {
 		return &exitError{code: ExitUsage, err: fmt.Errorf("%w\nRun '%s --help' for usage.", err, c.CommandPath())}
 	})
-	root.CompletionOptions.DisableDefaultCmd = true
 	// --version prints exactly what `anona-compute version` prints (Main
 	// handles it, so --json applies too).
 	root.Version = a.version

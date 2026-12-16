@@ -7,6 +7,7 @@ import {
   type SandboxOpts,
 } from "e2b";
 
+import { withAnonaAuthError } from "./auth.js";
 import { type CapacityWaitOpts, withCapacityWait } from "./capacity.js";
 import { anonaDefaults } from "./config.js";
 import { Help, type AskForHelpOpts, type HelpRequest } from "./help.js";
@@ -82,7 +83,9 @@ export class Sandbox extends E2BSandbox {
   /** Connect to this sandbox, resuming it if paused, with the capacity wait. */
   override async connect(opts?: AnonaSandboxConnectOpts): Promise<this> {
     const wired = withWireTimeout(opts);
-    return withCapacityWait("sandbox connect", wired, () => super.connect(wired));
+    return withAnonaAuthError(this.connectionConfig.domain, () =>
+      withCapacityWait("sandbox connect", wired, () => super.connect(wired)),
+    );
   }
 
   /** Set this sandbox's timeout (e2b's `setTimeout`); `-1` means no deadline. */
@@ -101,12 +104,16 @@ export class Sandbox extends E2BSandbox {
     opts?: AnonaSandboxOpts,
   ): Promise<CreateResponse> {
     const wired = wireTimeoutMs(timeoutMs);
-    return withCapacityWait("sandbox create", opts, () => super.createSandbox(template, wired, opts));
+    return withAnonaAuthError(new ConnectionConfig(this.resolveOpts(opts)).domain, () =>
+      withCapacityWait("sandbox create", opts, () => super.createSandbox(template, wired, opts)),
+    );
   }
 
   protected static override async connectSandbox(sandboxId: string, opts?: AnonaSandboxConnectOpts): Promise<CreateResponse> {
     const wired = withWireTimeout(opts);
-    return withCapacityWait("sandbox connect", wired, () => super.connectSandbox(sandboxId, wired));
+    return withAnonaAuthError(new ConnectionConfig(this.resolveOpts(wired)).domain, () =>
+      withCapacityWait("sandbox connect", wired, () => super.connectSandbox(sandboxId, wired)),
+    );
   }
 
   protected static override async forkSandbox(

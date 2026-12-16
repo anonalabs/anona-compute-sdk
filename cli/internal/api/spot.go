@@ -5,11 +5,11 @@ import (
 	"time"
 )
 
-// Tide (Spot) capacity, wire value "spot"; Standard is "on-demand". A create
-// asks for it with the body's "capacity" ("tide" and "standard" are accepted
-// as aliases); a Tide sandbox's metadata then carries MetaCapacity = CapacitySpot and, once it is
-// warned, the interruption keys below. The gateway writes those keys; a create
-// that sets an interruption key is refused.
+// Capacity as the API reports it: "spot" for an interruptible sandbox,
+// "on-demand" otherwise. A spot sandbox's metadata carries MetaCapacity =
+// CapacitySpot and, once it is warned, the interruption keys below. The
+// gateway writes those keys; a create that sets an interruption key is
+// refused.
 const (
 	CapacitySpot     = "spot"
 	CapacityOnDemand = "on-demand"
@@ -20,9 +20,9 @@ const (
 	MetaInterruptAt       = "anona.interrupt_at"       // RFC 3339: when it is stopped (at "notice")
 )
 
-// Capacity is "spot" (Tide) or "on-demand" (Standard) for a sandbox's metadata.
+// Capacity is "spot" or "on-demand" for a sandbox's metadata.
 func Capacity(md map[string]string) string {
-	if v := strings.ToLower(md[MetaCapacity]); v == CapacitySpot || v == "tide" {
+	if v := strings.ToLower(md[MetaCapacity]); v == CapacitySpot {
 		return CapacitySpot
 	}
 	return CapacityOnDemand

@@ -18,6 +18,7 @@ func TestListCommandsPrintAnEmptyArray(t *testing.T) {
 		{"list"}, {"ls"}, {"list", "--state", "all"}, {"list", "--state", "paused"},
 		{"template", "list"}, {"template", "list", "--all"}, {"template", "ls"},
 		{"config", "list"}, // no config file: no profiles
+		{"snapshot", "list"}, {"snapshot", "ls"},
 	}
 	for _, c := range cases {
 		for _, flag := range [][]string{{"--json"}, {"-o", "json"}} {

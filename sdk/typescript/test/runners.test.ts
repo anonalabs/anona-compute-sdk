@@ -15,8 +15,8 @@ const JOB = {
   githubUrl: "https://github.com/acme/app/actions/runs/1/job/2",
 };
 
-const TIDE_JOB = {
-  ...JOB, id: "j2", label: "anona-tide-small", status: "completed", conclusion: "failure", capacity: "spot", interrupted: true,
+const INTERRUPTED_JOB = {
+  ...JOB, id: "j2", label: "anona-small", status: "completed", conclusion: "failure", capacity: "interruptible", interrupted: true,
   rerun: { status: "requested", at: "2026-11-21T10:05:00Z" },
 };
 
@@ -45,7 +45,7 @@ beforeEach(async () => {
     if (path === "/v1/runners/jobs")
       return send(200, (req.url ?? "").includes("before=CUR1") ? { jobs: [JOB] } : { jobs: [JOB], nextCursor: "CUR1" });
     if (path === "/v1/runners/jobs/j1") return send(200, JOB);
-    if (path === "/v1/runners/jobs/j2") return send(200, TIDE_JOB);
+    if (path === "/v1/runners/jobs/j2") return send(200, INTERRUPTED_JOB);
     if (path === "/v1/runners/installations/link")
       return send(403, { code: 403, error_code: "runners_not_eligible", message: "runners need a paid plan" });
     return send(404, { message: "not found" });
@@ -97,9 +97,9 @@ describe("runners", () => {
     await expect(runners.getJob("nope")).rejects.toBeInstanceOf(NotFoundError);
   });
 
-  it("reads a Tide job's capacity, interruption and re-run", async () => {
+  it("reads an interrupted job's capacity, interruption and re-run", async () => {
     const j = await runners.getJob("j2");
-    expect(j.capacity).toBe("spot");
+    expect(j.capacity).toBe("interruptible");
     expect(j.interrupted).toBe(true);
     expect(j.rerun?.status).toBe("requested");
     expect(j.rerun?.at).toBe("2026-11-21T10:05:00Z");

@@ -12,7 +12,7 @@ Install with ``pip install "anona-compute[desktop]"``.
 
 from __future__ import annotations
 
-from typing import Unpack
+from typing import Any, Self, Unpack
 
 try:
     import e2b_desktop
@@ -21,15 +21,18 @@ except ImportError as e:  # pragma: no cover - exercised only without the extra
 
 from e2b.connection_config import ApiParams
 
+from anona_compute._extras import HelpRollbackMixin
 from anona_compute._wait import CapacityWaitMixin
 from anona_compute.idle import IdlePause
 from anona_compute.live import MAX_TTL, Live
-from anona_compute.sandbox import anona_defaults
+from anona_compute.sandbox import _with_metadata, anona_defaults, size_metadata
 from anona_compute.ssh import Ssh
+from anona_compute.tailscale import tailscale_metadata
 
 
-class Sandbox(e2b_desktop.Sandbox, CapacityWaitMixin):
-    """``e2b_desktop.Sandbox`` with ``live``, ``ssh``, ``idle_pause`` and ``live_url()``.
+class Sandbox(e2b_desktop.Sandbox, CapacityWaitMixin, HelpRollbackMixin):
+    """``e2b_desktop.Sandbox`` with ``live``, ``ssh``, ``idle_pause``, ``live_url()``, ``help`` /
+    ``ask_for_help``, ``rollback`` and ``create(size=, tailscale=)``, as on ``anona_compute.Sandbox``.
 
     ``create`` and ``connect`` take ``wait_for_capacity`` and
     ``on_capacity_wait`` as ``anona_compute.Sandbox`` does; the wait repeats
@@ -42,6 +45,23 @@ class Sandbox(e2b_desktop.Sandbox, CapacityWaitMixin):
         resolved = super()._resolve_api_params(**opts)
         merged.update({k: v for k, v in resolved.items() if v is not None})
         return merged  # type: ignore[return-value]
+
+    @classmethod
+    def create(  # type: ignore[override]
+        cls,
+        template: str | None = None,
+        *args: Any,
+        size: str | None = None,
+        tailscale: bool = False,
+        **kwargs: Any,
+    ) -> Self:
+        """``e2b_desktop.Sandbox.create`` plus ``size`` and ``tailscale``, as on ``anona_compute.Sandbox.create``."""
+        # e2b_desktop's positional order is resolution, dpi, display, timeout, metadata.
+        if size is not None:
+            args, kwargs = _with_metadata(args, kwargs, lambda md: size_metadata(size, md), pos=4)
+        if tailscale:
+            args, kwargs = _with_metadata(args, kwargs, tailscale_metadata, pos=4)
+        return super().create(template, *args, **kwargs)
 
     @property
     def live(self) -> Live:

@@ -16,8 +16,8 @@ JOB = {
     "conclusion": None, "githubUrl": "https://github.com/acme/app/actions/runs/1/job/2",
 }
 
-TIDE_JOB = dict(JOB, id="j2", label="anona-tide-small", status="completed", conclusion="failure",
-                capacity="spot", interrupted=True,
+INTERRUPTED_JOB = dict(JOB, id="j2", label="anona-small", status="completed", conclusion="failure",
+                capacity="interruptible", interrupted=True,
                 rerun={"status": "error", "at": "2026-11-21T10:05:00Z",
                        "reason": "the GitHub App installation has not accepted Actions write"})
 
@@ -56,7 +56,7 @@ class Server:
                 if path == "/v1/runners/jobs/j1":
                     return self._send(200, JOB)
                 if path == "/v1/runners/jobs/j2":
-                    return self._send(200, TIDE_JOB)
+                    return self._send(200, INTERRUPTED_JOB)
                 return self._send(404, {"message": "job not found"})
 
             def do_POST(self):
@@ -136,9 +136,9 @@ def test_link_url_not_eligible_surfaces_message(runners):
         runners.link_url()
 
 
-def test_tide_job_fields(runners):
+def test_interrupted_job_fields(runners):
     j = runners.get_job("j2")
-    assert j.capacity == "spot" and j.interrupted is True
+    assert j.capacity == "interruptible" and j.interrupted is True
     assert j.rerun is not None and j.rerun.status == "error" and j.rerun.at == "2026-11-21T10:05:00Z"
     assert "Actions write" in j.rerun.reason
     std = runners.get_job("j1")

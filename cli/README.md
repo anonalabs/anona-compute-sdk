@@ -30,7 +30,7 @@ overrides it), the browser-login secret in the keychain service `anona-compute`
 (or `anona-compute/credentials.json`), SSH keys under `$XDG_RUNTIME_DIR/anona-compute/ssh`,
 and the environment variables are `ANONA_COMPUTE_*` (plus the E2B SDK's
 `E2B_*`). `ANONA_API_KEY` is read only when it holds an Anona Compute key
-(`e2b_...`), so a Memory key in it is never sent to the compute API.
+(`ac_...` or `e2b_...`), so a Memory key in it is never sent to the compute API.
 
 ## Sign in
 
@@ -96,12 +96,17 @@ anona-compute delete <id>                            # or: kill, rm
 ```
 
 `anona-compute --help` lists every command. With `--json`, a list command (`list`, `ps`,
-`template list`, `config list`) prints one JSON array (`[]` when empty), and every other
+`template list`, `config list`, `snapshot list`, `ask-help list`) prints one JSON array (`[]` when empty), and every other
 command one JSON object per line, with snake_case keys (`sandbox_id`, `exit_code`). `anona-compute doctor` checks the
 configuration, the credential and the connection. `exec` and `run` exit with the
 remote command's exit code, and 125 when the CLI itself fails; other commands exit
-2 (usage), 3 (auth), 4 (not found), 5 (quota) or 1. `keys`, `limits`, `push` and
-`recover` are listed but not built yet (they exit 1 and say so).
+2 (usage), 3 (auth), 4 (not found), 5 (quota) or 1; `ask-help` also exits 6 when nobody
+answered in time. `keys`, `limits` and `push` are listed but not built yet (they exit 1
+and say so).
+
+Shell completion is built in: `anona-compute completion bash|zsh|fish|powershell`
+prints the script (`--help` on it says where to put it). Completing a command or flag
+never contacts the server.
 
 ## Usage and billing
 
@@ -192,9 +197,9 @@ Tools:
 | Tool | What it does |
 |---|---|
 | `whoami` | user, organization and role (or the masked API key) |
-| `list_sandboxes`, `get_sandbox` | state, template, size, end time (absent = no limit), metadata |
+| `list_sandboxes`, `get_sandbox` | name, state, template, size, end time (absent = no limit), metadata; `list_sandboxes` takes `limit` (1-100) and `cursor`, and returns `next_cursor` while there are more |
 | `list_templates` | the organization's own templates: names, build status, CPU and memory |
-| `create_sandbox` | template, `timeout_seconds` (`-1` = no limit), `internet` on/off, metadata, env vars, `auto_pause`, `idle_pause_minutes`, `tailscale` |
+| `create_sandbox` | template, `size` (small, medium, large, xl), `timeout_seconds` (`-1` = no limit), `internet` on/off, metadata, env vars, `auto_pause`, `idle_pause_minutes`, `tailscale` |
 | `kill_sandbox`, `pause_sandbox`, `resume_sandbox`, `extend_sandbox` | lifecycle; extend takes `-1` for no limit |
 | `run_command` | runs `bash -l -c`, returns stdout, stderr, exit code; `timeout_seconds` (default 60) |
 | `start_process`, `read_process_output`, `kill_process` | background processes; output read by offset, optional wait |

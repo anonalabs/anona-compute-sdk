@@ -100,9 +100,6 @@ type NewSandboxV2 struct {
 	// Size is an Anona extension: small, medium, large or xl. Empty runs the
 	// sandbox at the smallest size its template allows.
 	Size string `json:"size,omitempty"`
-	// Capacity is an Anona extension: "spot" (Tide) or "on-demand"
-	// (Standard); "tide" and "standard" are accepted too. Empty is Standard.
-	Capacity string `json:"capacity,omitempty"`
 	// Tailscale is an Anona extension: join the sandbox to the team's tailnet.
 	Tailscale *bool `json:"tailscale,omitempty"`
 }

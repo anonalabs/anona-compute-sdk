@@ -21,8 +21,8 @@ def test_create_passes_tailscale_as_metadata(monkeypatch):
     monkeypatch.setattr(e2b.Sandbox, "create", classmethod(fake_create))
     anona_compute.Sandbox.create("base", tailscale=True, metadata={"job": "1"})
     assert seen["kwargs"]["metadata"] == {"job": "1", "anona.tailscale": "true"}
-    anona_compute.Sandbox.create("base", 300, {"k": "v"}, spot=True, tailscale=True)
-    assert seen["args"] == (300, {"k": "v", "anona.capacity": "spot", "anona.tailscale": "true"})
+    anona_compute.Sandbox.create("base", 300, {"k": "v"}, tailscale=True)
+    assert seen["args"] == (300, {"k": "v", "anona.tailscale": "true"})
     anona_compute.Sandbox.create("base")
     assert "metadata" not in seen["kwargs"]
 

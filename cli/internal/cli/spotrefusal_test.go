@@ -5,12 +5,12 @@ import (
 	"testing"
 )
 
-// A Tide sandbox's pause, fork and snapshot are refused with a 409 and an
+// A spot sandbox's pause, fork and snapshot are refused with a 409 and an
 // error_code. The CLI must exit non-zero and say why; a refused pause used to
 // be reported as "already paused" because every 409 read as one.
-func TestTideRefusalsAreErrors(t *testing.T) {
+func TestSpotRefusalsAreErrors(t *testing.T) {
 	e := newEnv(t)
-	id := jsonLines(t, e.must("create", "-t", "base", "--capacity", "tide", "--idle-pause", "off", "--json").stdout)[0]["sandbox_id"].(string)
+	id := jsonLines(t, e.must("create", "-t", "base", "--metadata", "anona.capacity=spot", "--idle-pause", "off", "--json").stdout)[0]["sandbox_id"].(string)
 
 	cases := []struct {
 		args []string
@@ -22,8 +22,8 @@ func TestTideRefusalsAreErrors(t *testing.T) {
 	}
 	for _, c := range cases {
 		r := e.run(c.args...)
-		if r.code != 1 || !strings.Contains(r.stderr, "Tide sandbox") || !strings.Contains(r.stderr, c.code) {
-			t.Errorf("%v: exit %d stdout %q stderr %q, want exit 1 naming the Tide refusal", c.args, r.code, r.stdout, r.stderr)
+		if r.code != 1 || !strings.Contains(r.stderr, "spot sandbox") || !strings.Contains(r.stderr, c.code) {
+			t.Errorf("%v: exit %d stdout %q stderr %q, want exit 1 naming the spot refusal", c.args, r.code, r.stdout, r.stderr)
 		}
 		if strings.Contains(r.stderr, "already paused") || strings.Contains(r.stderr, "Paused ") {
 			t.Errorf("%v: reported success: %q", c.args, r.stderr)

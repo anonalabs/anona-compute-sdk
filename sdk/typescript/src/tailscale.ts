@@ -24,7 +24,7 @@ export interface TailscaleStatus {
 /**
  * Sandbox create options asking to join the tailnet:
  * `Sandbox.create("base", withTailscale({ timeoutMs: 600_000 }))`. Composes
- * with `withSize` and `withSpot`. `Sandbox.create("base", { tailscale: true })`
+ * with `withSize`. `Sandbox.create("base", { tailscale: true })`
  * does the same.
  */
 export function withTailscale<T extends object = {}>(opts?: T): T & { metadata: Record<string, string> } {

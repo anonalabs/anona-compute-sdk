@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import os
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Optional
 from urllib.parse import quote
 
@@ -56,6 +56,11 @@ class HelpRequest:
     expires_at: str
     resolved_at: Optional[str] = None
     resolved_by: str = ""
+    created_at: str = ""
+    sandbox_name: str = ""
+    #: Opens the sandbox's live view with control, so whoever holds it can drive the sandbox: treat it as a secret.
+    #: Only the answer to a create has it, and it is left out of ``repr``.
+    live_view_url: Optional[str] = field(default=None, repr=False, compare=False)
 
     @property
     def done(self) -> bool:
@@ -76,6 +81,9 @@ class HelpRequest:
             expires_at=d.get("expiresAt", ""),
             resolved_at=d.get("resolvedAt") or None,
             resolved_by=d.get("resolvedBy", ""),
+            created_at=d.get("createdAt", ""),
+            sandbox_name=d.get("sandboxName", ""),
+            live_view_url=d.get("liveViewUrl") or None,
         )
 
 
