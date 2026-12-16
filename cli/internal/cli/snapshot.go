@@ -125,9 +125,11 @@ func newSnapshotListCmd(a *app) *cobra.Command {
 				return err
 			}
 			if a.json() {
+				views := make([]snapshotView, 0, len(list))
 				for i := range list {
-					a.emit(viewOfSnapshot(&list[i]))
+					views = append(views, viewOfSnapshot(&list[i]))
 				}
+				emitList(a, views)
 				return nil
 			}
 			if len(list) == 0 {

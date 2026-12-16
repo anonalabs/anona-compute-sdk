@@ -30,7 +30,7 @@ raw-options = { root = "../..", git_describe_command = "git describe --dirty --t
 packages = ["anona_compute"]
 
 [tool.hatch.build.targets.sdist]
-include = ["anona_compute", "tests", "README.md", "pyproject.toml"]
+include = ["anona_compute", "tests", "README.md", "pyproject.toml", "LICENSE"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

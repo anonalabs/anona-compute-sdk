@@ -9,7 +9,7 @@ import (
 )
 
 // TestPauseSandboxConflict: a 409 is "already paused" only when the sandbox
-// really is paused. A refusal with an error_code (a Tide sandbox's
+// really is paused. A refusal with an error_code (a spot sandbox's
 // spot_not_pausable, sandbox_pausing) is an error, and a 409 without one is
 // confirmed by reading the sandbox's state.
 func TestPauseSandboxConflict(t *testing.T) {
@@ -23,7 +23,7 @@ func TestPauseSandboxConflict(t *testing.T) {
 		wantGets    int
 	}{
 		{"already paused", `{"code":409,"message":"sandbox \"sbx\" is already paused"}`, "paused", true, false, "", 1},
-		{"tide refusal", `{"code":409,"error_code":"spot_not_pausable","message":"sandbox \"sbx\" is a Tide sandbox and cannot be paused"}`, "running", false, true, "spot_not_pausable", 0},
+		{"spot refusal", `{"code":409,"error_code":"spot_not_pausable","message":"sandbox \"sbx\" is a spot sandbox and cannot be paused"}`, "running", false, true, "spot_not_pausable", 0},
 		{"pausing", `{"code":409,"error_code":"sandbox_pausing","message":"sandbox \"sbx\" is being paused"}`, "running", false, true, "sandbox_pausing", 0},
 		{"no code, not paused", `{"code":409,"message":"sandbox \"sbx\" cannot be paused"}`, "running", false, true, "", 1},
 	}

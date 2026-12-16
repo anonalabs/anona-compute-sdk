@@ -13,13 +13,25 @@ reads.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any
-
-from anona_compute.spot import _metadata
+from typing import Any, Mapping
 
 TAILSCALE_METADATA_KEY = "anona.tailscale"
 TAILSCALE_STATE_METADATA_KEY = "anona.tailscale.state"
 TAILSCALE_IP_METADATA_KEY = "anona.tailscale.ip"
+
+
+def _metadata(source: Any) -> Mapping[str, str]:
+    if source is None:
+        return {}
+    if isinstance(source, Mapping):
+        return source
+    md = getattr(source, "metadata", None)
+    if isinstance(md, Mapping):
+        return md
+    get_info = getattr(source, "get_info", None)
+    if callable(get_info):
+        return _metadata(get_info())
+    raise TypeError(f"expected a sandbox, a sandbox info or a metadata dict, got {type(source).__name__}")
 
 
 def tailscale_metadata(metadata: dict[str, str] | None = None) -> dict[str, str]:
@@ -45,7 +57,8 @@ class TailscaleStatus:
 def tailscale_status(source: Any) -> TailscaleStatus:
     """The tailnet membership of a sandbox, from a sandbox, its info or its metadata.
 
-    ``source`` is as for :func:`anona_compute.is_spot`. Pass a fresh
+    ``source`` is a sandbox (its info is fetched), a ``SandboxInfo`` or anything
+    else with ``metadata``, or the metadata dict itself. Pass a fresh
     ``get_info()`` to see the current state.
     """
     md = _metadata(source)

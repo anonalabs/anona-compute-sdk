@@ -7,8 +7,6 @@ and ``E2B_API_KEY``; this package is optional. It adds:
   ``e2b.Sandbox`` that defaults to the Anona domain.
 - ``sandbox.live``: viewer tokens and embed URLs for the live view.
 - ``sandbox.ssh``: short-lived SSH certificates and an ``ssh_config`` snippet.
-- ``Sandbox.create(..., spot=True)``: a half-price Tide sandbox that can be stopped after a
-  warning; ``interruption(...)`` and ``is_spot(...)`` read its state.
 - ``sandbox.ask_for_help(reason)`` / ``anona_compute.ask_for_help(reason)``: ask a person for help
   and wait until they mark it done; the second form is for code running inside the sandbox.
 - ``sandbox.idle_pause``: pause the sandbox once nothing has used it for a while.
@@ -40,17 +38,6 @@ from anona_compute.idle import MAX_IDLE_PAUSE_MINUTES, IdlePause
 from anona_compute.live import Live, ViewerToken
 from anona_compute.rollback import ROLLBACK_TIMEOUT, RollbackResult
 from anona_compute.sandbox import SIZES, Sandbox, SandboxSize, size_metadata
-from anona_compute.spot import (
-    INTERRUPT_AT_METADATA_KEY,
-    INTERRUPTION_METADATA_KEY,
-    INTERRUPTION_SINCE_METADATA_KEY,
-    SPOT_METADATA_KEY,
-    Interruption,
-    InterruptionLevel,
-    interruption,
-    is_spot,
-    spot_metadata,
-)
 from anona_compute.ssh import Ssh, SshCertificate
 from anona_compute.tailscale import (
     TAILSCALE_IP_METADATA_KEY,
@@ -79,14 +66,9 @@ __all__ = [
     "DEFAULT_WAIT_FOR_CAPACITY",
     "ENV_MAP",
     "MAX_IDLE_PAUSE_MINUTES",
-    "INTERRUPT_AT_METADATA_KEY",
-    "INTERRUPTION_METADATA_KEY",
-    "INTERRUPTION_SINCE_METADATA_KEY",
     "Help",
     "HelpRequest",
     "IdlePause",
-    "Interruption",
-    "InterruptionLevel",
     "Live",
     "ROLLBACK_TIMEOUT",
     "RollbackResult",
@@ -94,7 +76,6 @@ __all__ = [
     "ask_for_help",
     "Sandbox",
     "SandboxSize",
-    "SPOT_METADATA_KEY",
     "Ssh",
     "SshCertificate",
     "TAILSCALE_IP_METADATA_KEY",
@@ -105,9 +86,6 @@ __all__ = [
     "size_metadata",
     "__version__",
     "configure",
-    "interruption",
-    "is_spot",
-    "spot_metadata",
     "tailscale_metadata",
     "tailscale_status",
 ]

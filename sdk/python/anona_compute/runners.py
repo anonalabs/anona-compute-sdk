@@ -50,7 +50,7 @@ class InstallationList:
 
 @dataclass
 class RunnerRerun:
-    """An interrupted Tide job's automatic re-run.
+    """An interrupted job's automatic re-run.
 
     ``status`` is ``pending`` (until the workflow run completes), ``requested``
     (GitHub accepted it), ``skipped``, ``expired`` or ``error``; ``reason`` says
@@ -84,9 +84,9 @@ class RunnerJob:
     finished_at: Optional[str]
     conclusion: Optional[str]
     github_url: str
-    #: ``"spot"`` for a Tide runner (``runs-on: anona-tide-<size>``), else ``"on-demand"``.
+    #: ``"on-demand"``, or the capacity class of a runner that can be interrupted.
     capacity: str = "on-demand"
-    #: The job failed because its Tide runner lost its capacity.
+    #: The job failed because its runner lost its capacity.
     interrupted: bool = False
     #: The automatic re-run of an interrupted job, or None.
     rerun: Optional[RunnerRerun] = None

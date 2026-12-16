@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { API_KEY, FakeGateway } from "./fake-gateway.js";
-import { Sandbox, SPOT_METADATA_KEY, TAILSCALE_METADATA_KEY, tailscaleStatus, withSpot, withTailscale } from "../src/index.js";
+import { Sandbox, TAILSCALE_METADATA_KEY, tailscaleStatus, withTailscale } from "../src/index.js";
 
 describe("tailscale sandboxes", () => {
   it("puts the join in create metadata, keeping the rest", () => {
@@ -10,9 +10,6 @@ describe("tailscale sandboxes", () => {
       metadata: { job: "1", [TAILSCALE_METADATA_KEY]: "true" },
     });
     expect(withTailscale()).toEqual({ metadata: { "anona.tailscale": "true" } });
-    expect(withTailscale(withSpot())).toEqual({
-      metadata: { [SPOT_METADATA_KEY]: "spot", [TAILSCALE_METADATA_KEY]: "true" },
-    });
   });
 
   it("reads the membership from info or metadata", () => {

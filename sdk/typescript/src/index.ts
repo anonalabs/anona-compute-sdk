@@ -50,18 +50,6 @@ export { ROLLBACK_TIMEOUT_MS, type RollbackOpts, type RollbackResult } from "./r
 export { Sandbox, type AnonaSandboxConnectOpts, type AnonaSandboxOpts } from "./sandbox.js";
 export { SIZES, SIZE_METADATA_KEY, parseSize, withSize, type SandboxSize } from "./size.js";
 export {
-  INTERRUPTION_METADATA_KEY,
-  INTERRUPTION_SINCE_METADATA_KEY,
-  INTERRUPT_AT_METADATA_KEY,
-  SPOT_METADATA_KEY,
-  interruption,
-  isSpot,
-  withSpot,
-  type Interruption,
-  type InterruptionLevel,
-  type MetadataSource,
-} from "./spot.js";
-export {
   TAILSCALE_IP_METADATA_KEY,
   TAILSCALE_METADATA_KEY,
   TAILSCALE_STATE_METADATA_KEY,

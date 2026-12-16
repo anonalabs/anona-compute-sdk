@@ -221,7 +221,7 @@ func (s *server) registerRunners(srv *mcp.Server) {
 	}, s.runnersJobs)
 	addTool(srv, &mcp.Tool{
 		Name:        "runners_job",
-		Description: "Anona Runners (beta): get one runner job by ID (from runners_jobs): status, reason, conclusion, sandbox ID, GitHub URL, capacity (spot for a Tide runner) and, for a job interrupted on Tide, its automatic re-run.",
+		Description: "Anona Runners (beta): get one runner job by ID (from runners_jobs): status, reason, conclusion, sandbox ID, GitHub URL, capacity (spot or on-demand) and, for an interrupted job, its automatic re-run.",
 		Annotations: annotate(readOnly, "Runner job"),
 	}, s.runnersJob)
 }
@@ -377,11 +377,13 @@ type idIn struct {
 type listIn struct {
 	State    string            `json:"state,omitempty" jsonschema:"which sandboxes: running, paused or all (default all)"`
 	Metadata map[string]string `json:"metadata,omitempty" jsonschema:"only sandboxes whose metadata has all of these key/value pairs"`
-	Limit    int               `json:"limit,omitempty" jsonschema:"at most this many sandboxes (default 100)"`
+	Limit    int               `json:"limit,omitempty" jsonschema:"at most this many sandboxes, 1 to 100 (default 100)"`
+	Cursor   string            `json:"cursor,omitempty" jsonschema:"the next_cursor of the previous page, to get the next one; leave out for the first page"`
 }
 
 type sandboxOut struct {
 	SandboxID   string               `json:"sandbox_id"`
+	Name        string               `json:"name,omitempty" jsonschema:"the sandbox's name, when it has one"`
 	TemplateID  string               `json:"template_id"`
 	Alias       string               `json:"alias,omitempty"`
 	State       string               `json:"state" jsonschema:"running or paused"`
@@ -390,14 +392,16 @@ type sandboxOut struct {
 	CPUCount    int32                `json:"cpu_count"`
 	MemoryMB    int32                `json:"memory_mb"`
 	DiskSizeMB  int32                `json:"disk_size_mb,omitempty"`
+	Size        string               `json:"size,omitempty" jsonschema:"small, medium, large or xl"`
 	EnvdVersion string               `json:"envd_version,omitempty"`
 	Metadata    map[string]string    `json:"metadata,omitempty"`
 	Tailscale   *api.TailscaleStatus `json:"tailscale,omitempty" jsonschema:"tailnet membership: state joining, joined, failed or off, with ip and hostname once joined and error when failed"`
 }
 
 type listOut struct {
-	Sandboxes []sandboxOut `json:"sandboxes"`
-	More      bool         `json:"more" jsonschema:"true when more sandboxes exist than were returned"`
+	Sandboxes  []sandboxOut `json:"sandboxes"`
+	More       bool         `json:"more" jsonschema:"true when more sandboxes exist than were returned"`
+	NextCursor string       `json:"next_cursor,omitempty" jsonschema:"pass as cursor to get the next page; present when more is true"`
 }
 
 type templateOut struct {
@@ -666,7 +670,6 @@ type runnersStatusOut struct {
 	AllowedSizes  []string                 `json:"allowedSizes"`
 	Installations []api.RunnerInstallation `json:"installations"`
 	RunsOn        []string                 `json:"runsOn" jsonschema:"runs-on lines to put in a workflow, one per allowed size"`
-	TideRunsOn    []string                 `json:"tideRunsOn" jsonschema:"runs-on lines for a runner on Tide capacity (half price; a job stopped when its capacity is reclaimed is re-run), one per allowed size but XL"`
 }
 
 type runnersJobsOut struct {
@@ -725,7 +728,7 @@ func (s *server) runnersStatus(ctx context.Context, _ *mcp.CallToolRequest, _ st
 		return nil, runnersStatusOut{}, err
 	}
 	out := runnersStatusOut{Eligible: r.Eligible, Reason: r.Reason, AllowedSizes: r.AllowedSizes,
-		Installations: r.Installations, RunsOn: []string{}, TideRunsOn: []string{}}
+		Installations: r.Installations, RunsOn: []string{}}
 	if out.AllowedSizes == nil {
 		out.AllowedSizes = []string{}
 	}
@@ -735,9 +738,6 @@ func (s *server) runnersStatus(ctx context.Context, _ *mcp.CallToolRequest, _ st
 	if r.Eligible {
 		for _, sz := range r.AllowedSizes {
 			out.RunsOn = append(out.RunsOn, "runs-on: anona-"+sz)
-			if sz != "xl" { // Tide does not offer XL
-				out.TideRunsOn = append(out.TideRunsOn, "runs-on: anona-tide-"+sz)
-			}
 		}
 	}
 	return nil, out, nil
@@ -857,7 +857,7 @@ func endStr(t time.Time) *string {
 }
 
 func (s *server) listSandboxes(ctx context.Context, _ *mcp.CallToolRequest, in listIn) (*mcp.CallToolResult, listOut, error) {
-	p := api.ListParams{Metadata: in.Metadata, Limit: in.Limit}
+	p := api.ListParams{Metadata: in.Metadata, Limit: in.Limit, NextToken: in.Cursor}
 	switch in.State {
 	case "", "all":
 		p.States = []string{"running", "paused"}
@@ -869,13 +869,16 @@ func (s *server) listSandboxes(ctx context.Context, _ *mcp.CallToolRequest, in l
 	if p.Limit == 0 {
 		p.Limit = 100
 	}
+	if p.Limit < 0 || p.Limit > 100 {
+		return nil, listOut{}, fmt.Errorf("limit must be between 1 and 100")
+	}
 	sbs, next, err := s.cfg.API.ListSandboxes(ctx, p)
 	if err != nil {
 		return nil, listOut{}, err
 	}
-	out := listOut{Sandboxes: []sandboxOut{}, More: next != ""}
+	out := listOut{Sandboxes: []sandboxOut{}, More: next != "", NextCursor: next}
 	for _, sb := range sbs {
-		out.Sandboxes = append(out.Sandboxes, sandboxOut{SandboxID: sb.SandboxID, TemplateID: sb.TemplateID, Alias: sb.Alias, State: sb.State,
+		out.Sandboxes = append(out.Sandboxes, sandboxOut{SandboxID: sb.SandboxID, Name: sb.Metadata[api.MetaName], Size: sb.Size, TemplateID: sb.TemplateID, Alias: sb.Alias, State: sb.State,
 			StartedAt: timeStr(sb.StartedAt), EndAt: endStr(sb.EndAt), CPUCount: sb.CPUCount, MemoryMB: sb.MemoryMB, DiskSizeMB: sb.DiskSizeMB,
 			EnvdVersion: sb.EnvdVersion, Metadata: sb.Metadata})
 	}
@@ -883,7 +886,7 @@ func (s *server) listSandboxes(ctx context.Context, _ *mcp.CallToolRequest, in l
 }
 
 func detailOut(d *api.SandboxDetail) sandboxOut {
-	return sandboxOut{SandboxID: d.SandboxID, TemplateID: d.TemplateID, Alias: d.Alias, State: d.State, StartedAt: timeStr(d.StartedAt),
+	return sandboxOut{SandboxID: d.SandboxID, Name: d.Metadata[api.MetaName], Size: d.Size, TemplateID: d.TemplateID, Alias: d.Alias, State: d.State, StartedAt: timeStr(d.StartedAt),
 		EndAt: endStr(d.EndAt), CPUCount: d.CPUCount, MemoryMB: d.MemoryMB, DiskSizeMB: d.DiskSizeMB,
 		EnvdVersion: d.EnvdVersion, Metadata: d.Metadata, Tailscale: d.Tailscale}
 }

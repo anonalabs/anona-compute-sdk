@@ -11,7 +11,7 @@ Usage:
 Flags:
       --count int        number of forks (1-20) (default 1)
   -h, --help             help for fork
-      --timeout string   lifetime of each fork (empty = server default, 15s in the E2B spec) (default "300s")
+      --timeout string   lifetime of each fork (empty = the server default, 15s) (default "300s")
 
 Global Flags:
       --api-key string             API key (env ANONA_COMPUTE_API_KEY, ANONA_API_KEY, E2B_API_KEY)

@@ -459,12 +459,12 @@ func TestToolErrorCarriesRequestID(t *testing.T) {
 	}
 }
 
-// TestPauseSandboxTideRefused: a Tide sandbox's pause is refused with 409
+// TestPauseSandboxSpotRefused: a spot sandbox's pause is refused with 409
 // spot_not_pausable. pause_sandbox must be a tool error naming the refusal,
 // not "already_paused", and the sandbox stays running.
-func TestPauseSandboxTideRefused(t *testing.T) {
+func TestPauseSandboxSpotRefused(t *testing.T) {
 	cs, fake := connect(t, false)
-	// The fake, like the gateway, knows a Tide sandbox by anona.capacity=spot.
+	// The fake, like the gateway, knows a spot sandbox by anona.capacity=spot.
 	out, res := call(t, cs, "create_sandbox", map[string]any{"template": "base", "metadata": map[string]any{"anona.capacity": "spot"}})
 	if res.IsError {
 		t.Fatalf("create: %v", res.Content)
@@ -472,10 +472,10 @@ func TestPauseSandboxTideRefused(t *testing.T) {
 	id := out["sandbox_id"].(string)
 	out, res = call(t, cs, "pause_sandbox", map[string]any{"sandbox_id": id})
 	if !res.IsError {
-		t.Fatalf("pause of a Tide sandbox succeeded: %v", out)
+		t.Fatalf("pause of a spot sandbox succeeded: %v", out)
 	}
-	if txt := res.Content[0].(*mcp.TextContent).Text; !strings.Contains(txt, "spot_not_pausable") || !strings.Contains(txt, "Tide sandbox") {
-		t.Fatalf("pause error %q, want the Tide refusal", txt)
+	if txt := res.Content[0].(*mcp.TextContent).Text; !strings.Contains(txt, "spot_not_pausable") || !strings.Contains(txt, "spot sandbox") {
+		t.Fatalf("pause error %q, want the spot refusal", txt)
 	}
 	if sb, _ := fake.Sandbox(id); sb.State != "running" {
 		t.Fatalf("state %q after a refused pause", sb.State)
@@ -523,5 +523,58 @@ func TestCreateSandboxTailscale(t *testing.T) {
 	ts, _ := info["tailscale"].(map[string]any)
 	if r.IsError || ts["state"] != "joined" || ts["ip"] == "" {
 		t.Fatalf("get_sandbox tailscale: %v %v", info, r.Content)
+	}
+}
+
+// list_sandboxes pages: next_cursor from one page is the cursor of the next,
+// the last page has none, name and size are reported, and a limit over the
+// gateway's 100 is refused.
+func TestListSandboxesPaging(t *testing.T) {
+	cs, _ := connect(t, false)
+	want := map[string]bool{}
+	for i := 0; i < 3; i++ {
+		out, res := call(t, cs, "create_sandbox", map[string]any{"template": "base",
+			"metadata": map[string]any{"name": "box" + string(rune('a'+i))}})
+		if res.IsError {
+			t.Fatalf("create: %v", res.Content)
+		}
+		want[out["sandbox_id"].(string)] = true
+	}
+	got := map[string]bool{}
+	cursor, pages := "", 0
+	for {
+		args := map[string]any{"limit": 2}
+		if cursor != "" {
+			args["cursor"] = cursor
+		}
+		out, res := call(t, cs, "list_sandboxes", args)
+		if res.IsError {
+			t.Fatalf("list page %d: %v", pages, res.Content)
+		}
+		pages++
+		for _, s := range out["sandboxes"].([]any) {
+			sb := s.(map[string]any)
+			got[sb["sandbox_id"].(string)] = true
+			if n, _ := sb["name"].(string); !strings.HasPrefix(n, "box") {
+				t.Errorf("name missing: %v", sb)
+			}
+		}
+		next, _ := out["next_cursor"].(string)
+		if (next != "") != (out["more"] == true) {
+			t.Fatalf("more %v with next_cursor %q", out["more"], next)
+		}
+		if next == "" {
+			break
+		}
+		cursor = next
+		if pages > 5 {
+			t.Fatal("paging does not end")
+		}
+	}
+	if pages != 2 || len(got) != 3 {
+		t.Fatalf("pages %d, got %v, want 2 pages and all of %v", pages, got, want)
+	}
+	if _, res := call(t, cs, "list_sandboxes", map[string]any{"limit": 101}); !res.IsError {
+		t.Fatal("limit 101 accepted")
 	}
 }

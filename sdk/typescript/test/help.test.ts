@@ -123,3 +123,16 @@ describe("askForHelp from inside a sandbox", () => {
     });
   });
 });
+
+describe("HelpRequest gateway fields", () => {
+  it("reads createdAt and sandboxName, and keeps liveViewUrl out of logs", async () => {
+    const full = { ...req("open"), createdAt: "2026-12-07T09:00:00Z", sandboxName: "demo", liveViewUrl: "https://x.test/live#t=secret" };
+    const fetchFn = (async () => new Response(JSON.stringify(full), { status: 201 })) as unknown as typeof fetch;
+    const r = await askForHelp({ reason: "login needed", wait: false, env: ENV, files: NOFILES, fetch: fetchFn });
+    expect(r.createdAt).toBe("2026-12-07T09:00:00Z");
+    expect(r.sandboxName).toBe("demo");
+    expect(r.liveViewUrl).toBe("https://x.test/live#t=secret");
+    expect(JSON.stringify(r)).not.toContain("secret");
+    expect(Object.keys(r)).not.toContain("liveViewUrl");
+  });
+});

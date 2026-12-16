@@ -140,3 +140,13 @@ def test_inside_works_without_a_sandbox_id_and_sends_no_header(monkeypatch):
     r = anona_compute.ask_for_help("login needed", env=env, transport=_transport(["open", "done"], seen))
     assert r.done
     assert all(s[3]["x-anona-help-token"] == "row.mac" and "x-anona-sandbox" not in s[3] for s in seen)
+
+
+def test_request_reads_created_at_sandbox_name_and_keeps_the_live_view_url_out_of_repr():
+    full = dict(_req(), createdAt="2026-12-07T09:00:00Z", sandboxName="demo", liveViewUrl="https://x.test/live#t=secret")
+    r = h.HelpRequest._from(full)
+    assert r.created_at == "2026-12-07T09:00:00Z" and r.sandbox_name == "demo"
+    assert r.live_view_url == "https://x.test/live#t=secret"
+    assert "secret" not in repr(r) and "live_view_url" not in repr(r)
+    bare = h.HelpRequest._from(_req())
+    assert bare.created_at == "" and bare.sandbox_name == "" and bare.live_view_url is None

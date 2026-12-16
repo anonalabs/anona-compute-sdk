@@ -47,7 +47,7 @@ requests are turned off for your team, it says so and exits 4.
 Exit codes: 0 done, 6 nobody answered before --wait (or the request expired),
 and the usual 1-5 for errors. With --wait 0 it raises the request, prints its
 ID and exits at once; "ask-help wait ID" picks the wait up later.`,
-		Args: cobra.ExactArgs(1),
+		Args: exactArgs(1, "REASON"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			h, err := a.helpTarget(sandbox)
 			if err != nil {
@@ -86,7 +86,7 @@ func newHelpRequestWaitCmd(a *app) *cobra.Command {
 	c := &cobra.Command{
 		Use:   "wait REQUEST_ID",
 		Short: "Wait for a help request to be marked done",
-		Args:  cobra.ExactArgs(1),
+		Args:  exactArgs(1, "REQUEST_ID"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			h, err := a.helpTarget(sandbox)
 			if err != nil {
@@ -105,7 +105,7 @@ func newHelpRequestListCmd(a *app) *cobra.Command {
 	c := &cobra.Command{
 		Use:   "list SANDBOX_ID",
 		Short: "List a sandbox's help requests",
-		Args:  cobra.ExactArgs(1),
+		Args:  exactArgs(1, "SANDBOX_ID"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cl, _, err := a.client()
 			if err != nil {
@@ -138,7 +138,7 @@ func newHelpRequestDoneCmd(a *app) *cobra.Command {
 		Long: `Mark a help request done (POST /v1/sandboxes/{id}/help-requests/{request}/done).
 Team members can; an API key can only if it carries the integrations:manage
 scope itself, so the agent's own key cannot answer for the person.`,
-		Args: cobra.ExactArgs(2),
+		Args: exactArgs(2, "SANDBOX_ID REQUEST_ID"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cl, _, err := a.client()
 			if err != nil {

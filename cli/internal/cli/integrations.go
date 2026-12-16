@@ -198,7 +198,7 @@ Your Tailscale policy decides who may log in, and as which user: until it has an
 "ssh" rule whose dst is the team's tag, nobody can. Sandboxes already running
 keep what they joined with.`,
 		Example:   `  anona-compute integrations tailscale ssh on`,
-		Args:      cobra.ExactArgs(1),
+		Args:      exactArgs(1, "on|off"),
 		ValidArgs: []string{"on", "off"},
 		RunE: func(cmd *cobra.Command, args []string) error {
 			var on bool

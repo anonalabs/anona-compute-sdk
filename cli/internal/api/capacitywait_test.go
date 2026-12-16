@@ -157,11 +157,11 @@ func TestCreateWaitsForSizePreparing(t *testing.T) {
 	}
 }
 
-// A Tide create waits while Tide capacity is added (spot_capacity_pending):
-// a Spot host is bought and warmed, minutes like any other host, so it gets
-// the long wait, at the server's Retry-After. Without it `create --capacity
-// tide` gave up after the short retry budget.
-func TestCreateWaitsForTideCapacity(t *testing.T) {
+// A spot create waits while capacity is added (spot_capacity_pending):
+// a host is bought and warmed, minutes like any other host, so it gets
+// the long wait, at the server's Retry-After. Without it such a create gave
+// up after the short retry budget.
+func TestCreateWaitsForSpotCapacity(t *testing.T) {
 	var requests int32
 	srv := capacityServer(t, 5, "spot_capacity_pending", "true", &requests)
 	var waits []time.Duration

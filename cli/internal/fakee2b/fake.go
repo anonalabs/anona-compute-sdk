@@ -516,7 +516,7 @@ func writeErrCode(w http.ResponseWriter, status int, code, msg string) {
 	writeJSON(w, status, errBody{Code: int32(status), ErrorCode: code, Message: msg})
 }
 
-// spotRefusal answers the gateway's 409 for an operation a Spot (Tide)
+// spotRefusal answers the gateway's 409 for an operation a spot
 // sandbox cannot do (gateway handlers/sandboxes/spot.go) and reports
 // whether it did.
 func spotRefusal(w http.ResponseWriter, _ *http.Request, sb *Sandbox, what, code string) bool {
@@ -524,8 +524,8 @@ func spotRefusal(w http.ResponseWriter, _ *http.Request, sb *Sandbox, what, code
 		return false
 	}
 	writeErrCode(w, http.StatusConflict, code,
-		fmt.Sprintf("sandbox %q is a Tide sandbox and cannot be %s: its capacity can be stopped at any time, so it keeps no saved state; "+
-			"use a Standard sandbox for work that must be paused or copied", sb.ID, what))
+		fmt.Sprintf("sandbox %q is a spot sandbox and cannot be %s: its capacity can be stopped at any time, so it keeps no saved state; "+
+			"use an on-demand sandbox for work that must be paused or copied", sb.ID, what))
 	return true
 }
 
@@ -697,28 +697,14 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request, body []byte) {
 		AllowInternetAccess *bool             `json:"allow_internet_access"`
 		Metadata            map[string]string `json:"metadata"`
 		EnvVars             map[string]string `json:"envVars"`
-		Capacity            string            `json:"capacity"`
 		Tailscale           bool              `json:"tailscale"`
 	}
 	if err := json.Unmarshal(body, &req); err != nil {
 		writeErr(w, r, 400, "invalid body: "+err.Error())
 		return
 	}
-	// capacity: "on-demand" (or omitted) or "spot"; a Spot sandbox carries
-	// anona.capacity=spot in its metadata, as the gateway's does.
-	switch req.Capacity {
-	case "", "on-demand", "standard":
-	case "spot", "tide":
-		md := make(map[string]string, len(req.Metadata)+1)
-		for k, v := range req.Metadata {
-			md[k] = v
-		}
-		md["anona.capacity"] = "spot"
-		req.Metadata = md
-	default:
-		writeErr(w, r, 400, "invalid capacity: use standard or tide")
-		return
-	}
+	// A spot sandbox carries anona.capacity=spot in its metadata, as the
+	// gateway's does; the CLI sets it only through --metadata in tests.
 	// autoPause is a boolean, or the gateway's object {"idleMinutes": n},
 	// which also turns pause-on-timeout on.
 	var autoPause bool

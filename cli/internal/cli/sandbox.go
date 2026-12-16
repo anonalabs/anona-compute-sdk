@@ -49,10 +49,10 @@ type sandboxView struct {
 	MemoryMB   int32      `json:"memory_mb,omitempty"`
 	DiskSizeMB int32      `json:"disk_size_mb,omitempty"`
 	Size       string     `json:"size,omitempty"`
-	// Capacity is "on-demand" or "spot" on the wire (shown as Standard and
-	// Tide in text, but kept as is here for scripts). Interruption is a Tide sandbox's
-	// warning level ("risk" or "notice"), and InterruptAt when it will be
-	// stopped (at "notice").
+	// Capacity is "on-demand" or "spot", the wire values, kept as they are for
+	// scripts. Interruption is the warning level of an interruptible sandbox
+	// ("risk" or "notice"), and InterruptAt when it will be stopped (at
+	// "notice").
 	Capacity     string            `json:"capacity,omitempty"`
 	Interruption string            `json:"interruption,omitempty"`
 	InterruptAt  *time.Time        `json:"interrupt_at,omitempty"`
@@ -76,16 +76,16 @@ func (v sandboxView) withCapacity(md map[string]string) sandboxView {
 	return v
 }
 
-// capacityCell is the list's CAPACITY column: "standard", "tide", or
-// "tide (risk)" / "tide (notice)" once it is warned.
+// capacityCell is the list's CAPACITY column: "on-demand", "spot", or
+// "spot (risk)" / "spot (notice)" once it is warned.
 func capacityCell(md map[string]string) string {
 	if api.Capacity(md) != api.CapacitySpot {
-		return "standard"
+		return api.CapacityOnDemand
 	}
 	if lvl := api.InterruptionOf(md).Level; lvl != "" {
-		return "tide (" + lvl + ")"
+		return api.CapacitySpot + " (" + lvl + ")"
 	}
-	return "tide"
+	return api.CapacitySpot
 }
 
 // describeInterruption is info's Interruption row, e.g. "notice since
@@ -204,10 +204,7 @@ type createOpts struct {
 	count      int
 	failFast   bool
 	size       string
-	spot       bool
 	tailscale  bool
-	// capacity is --capacity, "standard" or "tide": the same choice as --spot.
-	capacity string
 	// parallel, createTimeout and capacityWait shape a --count batch: how
 	// many creates run at once, how long one may take, and how long one
 	// waits while the server has no capacity yet.
@@ -231,13 +228,7 @@ func (o *createOpts) register(c *cobra.Command) {
 	f.StringVarP(&o.template, "template", "t", "", "template ID or alias (default: profile default_template, else \"base\")")
 	f.StringVar(&o.fromSnapshot, "from-snapshot", "", "start from a named snapshot (its ID or name) instead of a template: its memory, disk, size and network policy")
 	f.StringVar(&o.size, "size", "", "sandbox size: small (1 vCPU, 2 GiB, 10 GiB disk), medium (2, 4 GiB, 20 GiB), large (4, 8 GiB, 40 GiB) or xl (8, 16 GiB, 80 GiB); default: the smallest size that meets the template's minimum (small for base, medium for desktop, agent-desktop and android)")
-	f.BoolVar(&o.spot, "spot", false, "run on Tide capacity (same as --capacity tide): half price, but it can be stopped at any time when capacity is needed, and is not saved: it cannot be paused, forked, snapshotted or resumed")
 	f.BoolVar(&o.tailscale, "tailscale", false, "join the sandbox to your tailnet (connect Tailscale first: anona-compute integrations tailscale connect)")
-	f.StringVar(&o.capacity, "capacity", "", "capacity: standard (runs until you stop it; the default) or tide (half price; can be stopped at any time when capacity is needed, and is not saved)")
-	// Hidden until Tide launches, so the help and the generated CLI reference
-	// do not document them; they work the same either way.
-	_ = f.MarkHidden("spot")
-	_ = f.MarkHidden("capacity")
 	f.StringVar(&o.timeout, "timeout", "300s", "sandbox lifetime before it is deleted or paused (e.g. 300s, 1h), or \"never\" for no time limit")
 	f.StringArrayVarP(&o.envs, "env", "e", nil, "environment variable KEY=VALUE for the sandbox (repeatable)")
 	f.StringArrayVar(&o.metadata, "metadata", nil, "metadata KEY=VALUE (repeatable)")
@@ -254,18 +245,6 @@ func (o *createOpts) register(c *cobra.Command) {
 
 func (o *createOpts) request(defaultTemplate string) (api.NewSandboxV2, error) {
 	req := api.NewSandboxV2{TemplateID: o.template}
-	// --capacity is an alias of --spot: "tide" is the same as --spot.
-	switch strings.ToLower(strings.TrimSpace(o.capacity)) {
-	case "":
-	case "standard", "on-demand":
-		if o.spot {
-			return req, usageErr("--spot and --capacity standard: give one")
-		}
-	case "tide", "spot":
-		o.spot = true
-	default:
-		return req, usageErr("--capacity %q: use standard or tide", o.capacity)
-	}
 	if o.fromSnapshot != "" {
 		// A snapshot restores at its own size and under the network policy
 		// of the sandbox it was taken of; the gateway refuses either set here.
@@ -276,8 +255,6 @@ func (o *createOpts) request(defaultTemplate string) (api.NewSandboxV2, error) {
 			return req, usageErr("--size cannot be used with --from-snapshot: a snapshot restores at the size it was taken at")
 		case o.tailscale:
 			return req, usageErr("--tailscale cannot be used with --from-snapshot: a snapshot does not carry a tailnet membership")
-		case o.spot:
-			return req, usageErr("--spot and --capacity tide cannot be used with --from-snapshot: a Tide sandbox cannot start from a snapshot")
 		case o.noInternet || len(o.allowOut) > 0 || len(o.vaultInject) > 0 || o.networkFile != "":
 			return req, usageErr("network flags cannot be used with --from-snapshot: the sandbox runs under the network policy of the sandbox the snapshot was taken of")
 		}
@@ -351,18 +328,6 @@ func (o *createOpts) request(defaultTemplate string) (api.NewSandboxV2, error) {
 			}
 			req.AutoPause.IdleMinutes = &mins
 		}
-	}
-	if o.spot {
-		// A Tide sandbox cannot be paused, so anything that would pause it
-		// (--auto-pause, or --idle-pause with a duration) is refused here
-		// rather than by the server. --idle-pause off is autoPause false.
-		if req.AutoPause != nil && (req.AutoPause.On || req.AutoPause.IdleMinutes != nil) {
-			return req, usageErr("--spot and --capacity tide cannot be used with --auto-pause or --idle-pause with a time: a Tide sandbox cannot be paused")
-		}
-		if _, ok := req.Metadata[api.MetaCapacity]; ok {
-			return req, usageErr("--spot and --metadata %s: give --spot (or --capacity tide) only", api.MetaCapacity)
-		}
-		req.Capacity = api.CapacitySpot
 	}
 	if o.tailscale {
 		t := true
@@ -464,7 +429,7 @@ func (a *app) waitForCapacity(cl *api.Client, wait time.Duration, mu *sync.Mutex
 		case "sandbox_size_preparing":
 			why = "the template is being prepared at this size"
 		case "spot_capacity_pending":
-			why = "Tide capacity is being added"
+			why = "capacity is being added"
 		}
 		mu.Lock()
 		fmt.Fprintf(a.stderr, "anona-compute: waiting for capacity: %s, retrying in %s (%s elapsed)\n",
@@ -544,11 +509,7 @@ func (o *createOpts) createBatch(a *app, cl *api.Client, req api.NewSandboxV2, o
 			if a.json() {
 				v := viewOfSandbox(sb)
 				v.Name = req.Metadata[api.MetaName]
-				v.Capacity = api.CapacityOnDemand
-				if req.Capacity != "" {
-					v.Capacity = req.Capacity
-				}
-				a.emit(v)
+				a.emit(v.withCapacity(req.Metadata))
 			} else {
 				fmt.Fprintln(a.stdout, sb.SandboxID)
 			}
@@ -679,7 +640,7 @@ func newListCmd(a *app) *cobra.Command {
 				return nil
 			}
 			tw := tabwriter.NewWriter(a.stdout, 0, 0, 2, ' ', 0)
-			// The CAPACITY column appears only when a listed sandbox is Tide,
+			// The CAPACITY column appears only when a listed sandbox is spot,
 			// so the table is unchanged for scripts that read it by column.
 			anySpot := false
 			for _, s := range items {
@@ -777,10 +738,10 @@ func newInfoCmd(a *app) *cobra.Command {
 			if v.Size != "" {
 				fmt.Fprintf(tw, "Size\t%s\n", v.Size)
 			}
-			// Only a Tide sandbox gets these rows, so the output for every
+			// Only a spot sandbox gets these rows, so the output for every
 			// other sandbox is unchanged for scripts that read it.
 			if v.Capacity == api.CapacitySpot {
-				fmt.Fprintf(tw, "Capacity\ttide\n")
+				fmt.Fprintf(tw, "Capacity\t%s\n", api.CapacitySpot)
 				if in := api.InterruptionOf(d.Metadata); in.Level != "" {
 					fmt.Fprintf(tw, "Interruption\t%s\n", describeInterruption(in))
 				}
@@ -1109,9 +1070,6 @@ sandboxes before forking again.`,
 			}
 			res, err := cl.ForkSandbox(a.ctx, args[0], int32(count), tp)
 			if err != nil {
-				if api.StatusOf(err) == 501 {
-					return fmt.Errorf("this server does not support fork yet: %w", err)
-				}
 				return err
 			}
 			failed := 0
@@ -1136,7 +1094,7 @@ sandboxes before forking again.`,
 		},
 	}
 	c.Flags().IntVar(&count, "count", 1, "number of forks (1-20)")
-	c.Flags().StringVar(&timeout, "timeout", "300s", "lifetime of each fork (empty = server default, 15s in the E2B spec)")
+	c.Flags().StringVar(&timeout, "timeout", "300s", "lifetime of each fork (empty = the server default, 15s)")
 	return c
 }
 

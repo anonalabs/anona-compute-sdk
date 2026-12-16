@@ -149,8 +149,8 @@ const DefaultCapacityWait = 10 * time.Minute
 // request will succeed once capacity arrives: no host has room yet (a pool
 // host may be launching), the sandbox server is waking from its idle stop,
 // the template is being prepared at the size asked for (about half a minute,
-// the first time), or Tide capacity is being added for a Tide create
-// (spot_capacity_pending: a Spot host is bought and warmed, minutes like any
+// the first time), or capacity is being added for a spot create
+// (spot_capacity_pending: a host is bought and warmed, minutes like any
 // other host). Only these get the long wait; any other retryable
 // error keeps the short budget. sandbox_engine_unavailable is left out on
 // purpose: it is also the answer for a server that is stopped and that this
@@ -561,7 +561,7 @@ func (c *Client) KillSandbox(ctx context.Context, id string) error {
 // when the sandbox really is paused.
 //
 // The E2B SDK reads every 409 as "already paused", but the gateway also
-// answers 409 for a pause it refused: spot_not_pausable (a Tide sandbox),
+// answers 409 for a pause it refused: spot_not_pausable (a spot sandbox),
 // sandbox_pausing, a sandbox in another state, an operation in progress. A
 // 409 with an error_code is such a refusal and is returned as the error. The
 // gateway's "already paused" answer carries no error_code, but neither do a

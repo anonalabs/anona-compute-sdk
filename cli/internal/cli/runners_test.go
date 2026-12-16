@@ -218,14 +218,14 @@ func TestRunnersHiddenUnlessEnabled(t *testing.T) {
 	}
 }
 
-func TestRunnersTideJob(t *testing.T) {
+func TestRunnersSpotJob(t *testing.T) {
 	js := func(w http.ResponseWriter, code int, v any) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(code)
 		json.NewEncoder(w).Encode(v)
 	}
 	mux := http.NewServeMux()
-	job := map[string]any{"id": "job-2", "repo": "acme/api", "workflow": "ci", "jobName": "test", "label": "anona-tide-small",
+	job := map[string]any{"id": "job-2", "repo": "acme/api", "workflow": "ci", "jobName": "test", "label": "anona-small",
 		"size": "small", "status": "completed", "reason": "", "sandboxId": "", "queuedAt": "2026-11-21T10:00:00Z",
 		"startedAt": "2026-11-21T10:00:05Z", "finishedAt": "2026-11-21T10:02:35Z", "conclusion": "failure",
 		"githubUrl": "https://github.com/acme/api/actions/runs/1/job/3", "capacity": "spot", "interrupted": true,
@@ -239,11 +239,11 @@ func TestRunnersTideJob(t *testing.T) {
 	e := newEnv(t)
 	e.url = hs.URL
 	r := e.must("runners", "jobs")
-	if !strings.Contains(r.stdout, "small (tide)") || !strings.Contains(r.stdout, "completed (interrupted)") {
+	if !strings.Contains(r.stdout, "small (spot)") || !strings.Contains(r.stdout, "completed (interrupted)") {
 		t.Fatalf("jobs:\n%s", r.stdout)
 	}
 	r = e.must("runners", "job", "job-2")
-	for _, want := range []string{"capacity:", "tide", "interrupted:", "rerun:", "error: the GitHub App installation has not accepted Actions write"} {
+	for _, want := range []string{"capacity:", "spot", "interrupted:", "rerun:", "error: the GitHub App installation has not accepted Actions write"} {
 		if !strings.Contains(r.stdout, want) {
 			t.Errorf("job output misses %q:\n%s", want, r.stdout)
 		}
@@ -258,15 +258,15 @@ func TestRunnersTideJob(t *testing.T) {
 	}
 }
 
-func TestRunnersStatusOffersTide(t *testing.T) {
+func TestRunnersStatusRunsOn(t *testing.T) {
 	e, _ := newRunnersEnv(t, "small", "medium", "large", "xl")
 	r := e.must("runners", "status")
-	for _, want := range []string{"runs-on: anona-tide-small", "runs-on: anona-tide-large", "runs-on: anona-xl"} {
+	for _, want := range []string{"runs-on: anona-small", "runs-on: anona-large", "runs-on: anona-xl"} {
 		if !strings.Contains(r.stdout, want) {
 			t.Errorf("misses %q:\n%s", want, r.stdout)
 		}
 	}
-	if strings.Contains(r.stdout, "anona-tide-xl") {
-		t.Errorf("offers Tide XL:\n%s", r.stdout)
+	if strings.Contains(strings.ToLower(r.stdout), "tide") {
+		t.Errorf("status names the unreleased product:\n%s", r.stdout)
 	}
 }
