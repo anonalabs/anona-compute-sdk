@@ -23,6 +23,8 @@ export ANONA_API_KEY="$E2B_API_KEY" # the Anona extras and the REST calls read t
 | Open a web page in a sandbox's browser and screenshot it | `python/browse_web.py` | |
 | Upload a CSV, run analysis code on it, read the result | `python/analyze_csv.py` | |
 | One sandbox per end user, found again after a pause | `python/sandbox_per_user.py` | |
+| Give an agent framework (OpenAI Agents SDK) a sandbox as its computer | `python/agent_framework_computer.py` | |
+| Snapshot before a risky change, roll the same sandbox back if the check fails | `python/undo_bad_step.py` | |
 
-Python: `pip install anona-compute httpx` (and `"anona-compute[desktop]"` for `browse_web.py`), then `python python/quickstart.py`.
+Python: `pip install anona-compute httpx` (`"anona-compute[desktop]"` for `browse_web.py`, `"openai-agents==0.27.0"` for `agent_framework_computer.py`), then `python python/quickstart.py`.
 TypeScript (from the repository root): `pnpm install`, then `pnpm --filter anona-compute-examples exec tsx quickstart.ts` (or copy a file into your own project with `npm install @anona-labs/compute-sdk e2b`).

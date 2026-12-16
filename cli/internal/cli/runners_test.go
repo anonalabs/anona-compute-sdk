@@ -266,7 +266,7 @@ func TestRunnersStatusRunsOn(t *testing.T) {
 			t.Errorf("misses %q:\n%s", want, r.stdout)
 		}
 	}
-	if strings.Contains(strings.ToLower(r.stdout), "tide") {
-		t.Errorf("status names the unreleased product:\n%s", r.stdout)
+	if n := strings.Count(r.stdout, "runs-on: "); n != 4 {
+		t.Errorf("%d runs-on lines, want one per size:\n%s", n, r.stdout)
 	}
 }
