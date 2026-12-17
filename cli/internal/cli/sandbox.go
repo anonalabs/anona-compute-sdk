@@ -809,13 +809,10 @@ func newKillCmd(a *app) *cobra.Command {
 			}
 			var firstErr error
 			for _, id := range ids {
-				// Read it first so that deleting a gone sandbox says not
-				// found (exit 4) without sending a DELETE.
-				_, err := cl.GetSandbox(a.ctx, id)
-				if err == nil {
-					err = cl.KillSandbox(a.ctx, id)
-				}
-				if err != nil {
+				// No read first: one whose pause failed answers a GET with
+				// 404 while a DELETE still removes what is left of it. A
+				// DELETE of a gone sandbox is 404 (exit 4) by itself.
+				if err := cl.KillSandbox(a.ctx, id); err != nil {
 					if firstErr == nil {
 						firstErr = err
 					}

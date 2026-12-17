@@ -105,6 +105,10 @@ type Sandbox struct {
 	// Network is the last body of PUT /sandboxes/{id}/network (nil before
 	// one); GET .../network/effective answers from it.
 	Network *NetworkUpdate
+	// PauseFailed marks a sandbox that ended in a failed pause and whose
+	// remains the service still keeps: every route answers 404 except DELETE,
+	// which removes it (204) once.
+	PauseFailed bool
 }
 
 // NetworkUpdate is the flat body of a network update.
@@ -184,6 +188,10 @@ type Server struct {
 	starts       []StartCall
 	signals      []string
 	faults       []*Fault
+	holds        map[string]*Hold
+	// OutputChunk is how many bytes of a command's output go in one event at
+	// most (default 32 KiB); 1 splits every multi-byte character.
+	OutputChunk int
 	// Templates is what GET /v2/templates returns (E2B Template objects).
 	Templates []map[string]any
 	// Platform is the platform part of GET /v1/template-catalog (names).
@@ -458,6 +466,15 @@ func (s *Server) SetState(id, state string) {
 	}
 }
 
+// FailPause makes a sandbox one whose pause failed (Sandbox.PauseFailed).
+func (s *Server) FailPause(id string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if sb, ok := s.sandboxes[id]; ok {
+		sb.PauseFailed = true
+	}
+}
+
 // AddSandbox creates a sandbox directly, as if POST /v2/sandboxes ran.
 func (s *Server) AddSandbox(templateID string) string {
 	s.mu.Lock()
@@ -689,7 +706,59 @@ func (s *Server) detailJSON(sb *Sandbox) map[string]any {
 	return m
 }
 
+// The points HoldNext can stop the fake at.
+const (
+	// HoldCreate is a create that has arrived and made nothing yet.
+	HoldCreate = "create"
+	// HoldGet and HoldDelete are a sandbox's GET and DELETE, not handled yet.
+	HoldGet    = "get"
+	HoldDelete = "delete"
+	// HoldStart is an envd Start that has arrived and run nothing yet.
+	HoldStart = "start"
+	// HoldStarted is an envd Start whose process runs but whose PID has not
+	// been sent yet.
+	HoldStarted = "started"
+)
+
+// Hold is one request stopped at a point until the test releases it, so a
+// test can act at that moment without sleeping.
+type Hold struct {
+	reached, release chan struct{}
+	once             sync.Once
+}
+
+// Reached is closed once a request is waiting at the point.
+func (h *Hold) Reached() <-chan struct{} { return h.reached }
+
+// Release lets the request go on, whether or not its client is still there.
+func (h *Hold) Release() { h.once.Do(func() { close(h.release) }) }
+
+// HoldNext stops the next request that gets to point. The caller must
+// Release it before closing the HTTP server.
+func (s *Server) HoldNext(point string) *Hold {
+	h := &Hold{reached: make(chan struct{}), release: make(chan struct{})}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.holds == nil {
+		s.holds = map[string]*Hold{}
+	}
+	s.holds[point] = h
+	return h
+}
+
+func (s *Server) waitHold(point string) {
+	s.mu.Lock()
+	h := s.holds[point]
+	delete(s.holds, point)
+	s.mu.Unlock()
+	if h != nil {
+		close(h.reached)
+		<-h.release
+	}
+}
+
 func (s *Server) create(w http.ResponseWriter, r *http.Request, body []byte) {
+	s.waitHold(HoldCreate)
 	var req struct {
 		TemplateID          *string           `json:"templateID"`
 		Timeout             *int32            `json:"timeout"`
@@ -797,7 +866,7 @@ func (s *Server) list(w http.ResponseWriter, r *http.Request, _ []byte) {
 	var match []*Sandbox
 	for _, id := range s.order {
 		sb, ok := s.sandboxes[id]
-		if !ok {
+		if !ok || sb.PauseFailed {
 			continue
 		}
 		if len(states) > 0 && !states[sb.State] {
@@ -842,7 +911,7 @@ func (s *Server) list(w http.ResponseWriter, r *http.Request, _ []byte) {
 func (s *Server) lookup(w http.ResponseWriter, r *http.Request) *Sandbox {
 	id := r.PathValue("sandboxID")
 	sb, ok := s.sandboxes[id]
-	if !ok {
+	if !ok || (sb.PauseFailed && r.Method != http.MethodDelete) {
 		writeErr(w, r, 404, "sandbox \""+id+"\" doesn't exist or you don't have access to it")
 		return nil
 	}
@@ -850,6 +919,7 @@ func (s *Server) lookup(w http.ResponseWriter, r *http.Request) *Sandbox {
 }
 
 func (s *Server) get(w http.ResponseWriter, r *http.Request, _ []byte) {
+	s.waitHold(HoldGet)
 	s.mu.Lock()
 	sb := s.lookup(w, r)
 	if sb == nil {
@@ -918,6 +988,7 @@ func (s *Server) previewLink(w http.ResponseWriter, r *http.Request, body []byte
 }
 
 func (s *Server) kill(w http.ResponseWriter, r *http.Request, _ []byte) {
+	s.waitHold(HoldDelete)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	sb := s.lookup(w, r)
@@ -1340,6 +1411,10 @@ func (s *Server) envdStart(ctx context.Context, req *connect.Request[dynamicpb.M
 	if call.Cmd != "/bin/bash" || len(call.Args) != 3 || call.Args[0] != "-l" || call.Args[1] != "-c" {
 		return connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("unexpected command %q %q", call.Cmd, call.Args))
 	}
+	s.waitHold(HoldStart)
+	if err := ctx.Err(); err != nil {
+		return err // the caller gave up before anything ran
+	}
 	// Run the command for real. --noprofile/--norc keep the test machine's
 	// shell profile out of the output; the request itself is checked above.
 	cmd := exec.Command("/bin/bash", "--noprofile", "--norc", "-c", call.Args[2])
@@ -1366,6 +1441,7 @@ func (s *Server) envdStart(ctx context.Context, req *connect.Request[dynamicpb.M
 		s.stdins[pid] = stdin
 	}
 	s.mu.Unlock()
+	s.waitHold(HoldStarted)
 
 	evDesc := outDesc.Fields().ByName("event").Message()
 	var sendMu sync.Mutex
@@ -1390,10 +1466,16 @@ func (s *Server) envdStart(ctx context.Context, req *connect.Request[dynamicpb.M
 	}); err != nil {
 		return err
 	}
+	s.mu.Lock()
+	chunkSize := s.OutputChunk
+	s.mu.Unlock()
+	if chunkSize <= 0 {
+		chunkSize = 32 << 10
+	}
 	var wg sync.WaitGroup
 	pump := func(r interface{ Read([]byte) (int, error) }, name string) {
 		defer wg.Done()
-		buf := make([]byte, 32<<10)
+		buf := make([]byte, chunkSize)
 		for {
 			n, err := r.Read(buf)
 			if n > 0 {
@@ -1426,6 +1508,15 @@ func (s *Server) envdStart(ctx context.Context, req *connect.Request[dynamicpb.M
 		e.Set(field(e, "exited"), protoreflect.ValueOfBool(ps.Exited()))
 		e.Set(field(e, "status"), protoreflect.ValueOfString(ps.String()))
 	})
+}
+
+// ForgetProcesses drops every running process from the sandbox's list while
+// its stream stays open and silent, as a rollback does without a gateway that
+// ends the streams.
+func (s *Server) ForgetProcesses() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	clear(s.procs)
 }
 
 func (s *Server) envdSignal(req *connect.Request[dynamicpb.Message], outDesc protoreflect.MessageDescriptor) (*connect.Response[dynamicpb.Message], error) {

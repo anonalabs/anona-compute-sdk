@@ -174,6 +174,24 @@ func TestExecInterrupt(t *testing.T) {
 	t.Logf("remote sleep ended %s after Ctrl-C", time.Since(start).Round(time.Millisecond))
 }
 
+// Ctrl-C when the process is not in the sandbox any more (it was rolled back)
+// and nothing ends the stream: the CLI stops waiting by itself.
+func TestExecInterruptWhenTheProcessIsGone(t *testing.T) {
+	e := newEnv(t)
+	id := e.srv.AddSandbox("base")
+	cmd, stdout, stderr := e.startBG("exec", id, "--", "echo ready; sleep 100")
+	if line := readLineTimeout(t, stdout, 10*time.Second); line != "ready\n" {
+		t.Fatalf("first line %q", line)
+	}
+	e.srv.ForgetProcesses()
+	if err := cmd.Process.Signal(os.Interrupt); err != nil {
+		t.Fatal(err)
+	}
+	if code := waitExit(t, cmd, 10*time.Second); code != 130 || !strings.Contains(stderr.String(), "stopped waiting") {
+		t.Fatalf("exit %d, want 130; stderr %q", code, stderr.String())
+	}
+}
+
 func TestExecBackground(t *testing.T) {
 	e := newEnv(t)
 	e.extra["ANONA_COMPUTE_TEST_BG_DIR"] = t.TempDir()
