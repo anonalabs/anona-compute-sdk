@@ -18,6 +18,7 @@ import (
 	"github.com/anonalabs/anona-compute-sdk/cli/internal/api"
 	"github.com/anonalabs/anona-compute-sdk/cli/internal/config"
 	"github.com/anonalabs/anona-compute-sdk/cli/internal/envd"
+	"github.com/anonalabs/anona-compute-sdk/cli/internal/logtext"
 )
 
 type execOpts struct {
@@ -30,6 +31,12 @@ type execOpts struct {
 	// noExitEvent leaves out the final {"type":"exit"} JSON line, for
 	// callers that report the end themselves (output --follow).
 	noExitEvent bool
+	// signals delivers the interrupts when the caller was already watching
+	// for them (watchSignals); nil makes runRemote watch for itself.
+	signals <-chan os.Signal
+	// outlives marks a command nothing else stops or deletes, so giving up
+	// on an unanswered start says that it may be running.
+	outlives bool
 }
 
 // register adds the exec flags. run passes standalone=false: its -e sets
@@ -147,9 +154,40 @@ func (a *app) envdClient(s config.Settings, id, token, version string, domain *s
 		UserAgent: a.userAgent(), HTTP: &http.Client{}, Timeout: a.reqTimeout.unary()}
 }
 
+// signalGrace is how long a process that could not be signalled has to report
+// its exit before the CLI stops waiting. It is also how long an interrupted
+// start may still report a PID: cancelling the request does not stop a command
+// envd has already started, and only its PID lets the CLI signal it.
+const signalGrace = 2 * time.Second
+
+// createGrace is how long run waits for an interrupted create to answer. A
+// create cut off half way can leave a sandbox whose ID nobody was told.
+const createGrace = 10 * time.Second
+
+// runCleanupTimeout bounds run's delete of its sandbox.
+const runCleanupTimeout = 30 * time.Second
+
+// watchSignals catches the signals that interrupt a remote command until stop
+// is called.
+func watchSignals() (signals <-chan os.Signal, stop func()) {
+	ch := make(chan os.Signal, 2)
+	signal.Notify(ch, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+	return ch, func() { signal.Stop(ch) }
+}
+
+// interrupted is the error for a command that a signal ended before it ran:
+// exit 130, as after Ctrl-C while it runs.
+func interrupted(format string, args ...any) error {
+	return &exitError{code: 130, remote: true, err: fmt.Errorf(format, args...)}
+}
+
 // runRemote starts a command through envd and streams its output. It returns
 // the remote exit code. Interrupts send SIGTERM to the remote process, a
-// second interrupt sends SIGKILL (process.Signal has no SIGINT).
+// second interrupt sends SIGKILL (process.Signal has no SIGINT). When the
+// process is no longer there to signal (the sandbox was rolled back), or the
+// second signal cannot be sent, the CLI stops waiting for it. An interrupt
+// before the PID is known cancels the start, after signalGrace or at once on a
+// second interrupt.
 func (a *app) runRemote(ec *envd.Client, command string, o *execOpts) (int, error) {
 	envs, err := parseKV(o.envs, "--env")
 	if err != nil {
@@ -172,58 +210,112 @@ func (a *app) runRemote(ec *envd.Client, command string, o *execOpts) (int, erro
 		req.Process.Cwd = &o.cwd
 	}
 
-	sigCh := make(chan os.Signal, 2)
-	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
-	defer signal.Stop(sigCh)
+	sigCh := o.signals
+	if sigCh == nil {
+		ch, stop := watchSignals()
+		defer stop()
+		sigCh = ch
+	}
+	select {
+	case sig := <-sigCh:
+		return 130, interrupted("interrupted (%v) before the command started", sig)
+	default:
+	}
 
 	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	stream, err := ec.Start(ctx, req, o.timeout)
-	if err != nil {
-		return 0, fmt.Errorf("start command: %w", err)
-	}
-	defer stream.Close()
-
+	defer cancel() // also closes the stream
 	type result struct {
 		ev  *envd.Event
 		err error
 	}
 	events := make(chan result, 16)
+	// The start request runs here too: until the sandbox answers it, only the
+	// loop below can react to a signal.
 	go func() {
+		send := func(r result) bool {
+			select {
+			case events <- r:
+				return r.err == nil
+			case <-ctx.Done():
+				return false
+			}
+		}
+		stream, err := ec.Start(ctx, req, o.timeout)
+		if err != nil {
+			send(result{err: fmt.Errorf("start command: %w", err)})
+			return
+		}
+		defer stream.Close()
 		for {
 			ev, err := stream.Next()
-			events <- result{ev, err}
-			if err != nil {
+			if errors.Is(err, io.EOF) {
+				err = errors.New("command stream ended without an exit status")
+			} else if err != nil {
+				err = fmt.Errorf("command stream: %w", err)
+			}
+			if !send(result{ev, err}) {
 				return
 			}
 		}
 	}()
 
+	stdout := &outputStream{a: a, name: "stdout", w: a.stdout}
+	stderr := &outputStream{a: a, name: "stderr", w: a.stderr}
+	defer stdout.flush()
+	defer stderr.flush()
 	var pid uint32
 	signals := 0
+	var giveUp <-chan time.Time
+	notStarted := func() error {
+		if o.outlives {
+			return interrupted("interrupted before the sandbox confirmed the start; the command may be running: check with `%s ps %s`", BinaryName, ec.SandboxID)
+		}
+		return interrupted("interrupted before the command started")
+	}
+	signalRemote := func() {
+		name := envd.SignalTerm
+		if signals > 1 {
+			name = envd.SignalKill
+		}
+		a.logf("anona-compute: sending %s to remote process %d\n", strings.TrimPrefix(name, "SIGNAL_"), pid)
+		sctx, scancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer scancel()
+		if err := ec.SendSignal(sctx, pid, name); err != nil {
+			fmt.Fprintf(a.stderr, "anona-compute: send signal: %v\n", err)
+			var ee *envd.Error
+			if giveUp == nil && (signals > 1 || (errors.As(err, &ee) && ee.Code == "not_found")) {
+				giveUp = time.After(signalGrace) // it may have just ended
+			}
+		}
+	}
 	for {
 		select {
-		case sig := <-sigCh:
-			signals++
+		case <-giveUp:
 			if pid == 0 {
-				return 130, &exitError{code: 130, remote: true, err: fmt.Errorf("interrupted (%v) before the command started", sig)}
+				return 130, notStarted()
 			}
-			name := envd.SignalTerm
+			return 130, interrupted("interrupted; stopped waiting for remote process %d, which could not be signalled", pid)
+		case <-sigCh:
+			signals++
+			if pid != 0 {
+				signalRemote()
+				continue
+			}
 			if signals > 1 {
-				name = envd.SignalKill
+				return 130, notStarted()
 			}
-			a.logf("anona-compute: sending %s to remote process %d\n", strings.TrimPrefix(name, "SIGNAL_"), pid)
-			sctx, scancel := context.WithTimeout(context.Background(), 10*time.Second)
-			if err := ec.SendSignal(sctx, pid, name); err != nil {
-				fmt.Fprintf(a.stderr, "anona-compute: send signal: %v\n", err)
-			}
-			scancel()
+			a.logf("anona-compute: interrupted; cancelling the command\n")
+			giveUp = time.After(signalGrace)
+		case <-stdout.late:
+			stdout.flush()
+		case <-stderr.late:
+			stderr.flush()
 		case r := <-events:
 			if r.err != nil {
-				if errors.Is(r.err, io.EOF) {
-					return 0, errors.New("command stream ended without an exit status")
+				if pid == 0 && signals > 0 {
+					return 130, notStarted()
 				}
-				return 0, fmt.Errorf("command stream: %w", r.err)
+				return 0, r.err
 			}
 			ev := r.ev
 			switch {
@@ -238,16 +330,26 @@ func (a *app) runRemote(ec *envd.Client, command string, o *execOpts) (int, erro
 						fmt.Fprintln(a.stdout, pid)
 						a.logf("anona-compute: started in the background; read its output with `%s` (add -f to follow)\n", follow)
 					}
+					if signals > 0 {
+						return 130, interrupted("interrupted, but the command had already started in the background as process %d", pid)
+					}
 					return 0, nil
 				}
 				if stdin {
 					go a.pumpStdin(ec, pid)
 				}
+				if signals > 0 {
+					// It started just as the start was being cancelled.
+					giveUp = nil
+					signalRemote()
+				}
 			case ev.Data != nil:
-				a.writeOutput("stdout", ev.Data.Stdout, a.stdout)
-				a.writeOutput("stderr", ev.Data.Stderr, a.stderr)
-				a.writeOutput("stdout", ev.Data.Pty, a.stdout)
+				stdout.write(ev.Data.Stdout)
+				stderr.write(ev.Data.Stderr)
+				stdout.write(ev.Data.Pty)
 			case ev.End != nil:
+				stdout.flush() // before the exit event
+				stderr.flush()
 				code := int(ev.End.ExitCode)
 				if ev.End.Error != nil && *ev.End.Error != "" {
 					a.verbosef("remote error: %s", *ev.End.Error)
@@ -269,15 +371,45 @@ func (a *app) runRemote(ec *envd.Client, command string, o *execOpts) (int, erro
 	}
 }
 
-func (a *app) writeOutput(stream string, data []byte, w io.Writer) {
+// outputStream prints one stream of a remote command: the bytes as they come,
+// or with --json one object per chunk. A character split over two chunks is
+// held back until it is whole, or until late fires.
+type outputStream struct {
+	a    *app
+	name string
+	w    io.Writer
+	held []byte
+	late <-chan time.Time
+}
+
+func (o *outputStream) write(data []byte) {
 	if len(data) == 0 {
 		return
 	}
-	if a.json() {
-		a.emit(map[string]any{"type": stream, "data": string(data)})
+	if !o.a.json() {
+		_, _ = o.w.Write(data)
 		return
 	}
-	_, _ = w.Write(data)
+	data = append(o.held, data...)
+	n := logtext.Whole(data)
+	o.held, o.late = data[n:], nil
+	if len(o.held) > 0 {
+		o.late = time.After(logtext.SplitHold)
+	}
+	o.emit(data[:n])
+}
+
+// flush prints what is held back.
+func (o *outputStream) flush() {
+	data := o.held
+	o.held, o.late = nil, nil
+	o.emit(data)
+}
+
+func (o *outputStream) emit(data []byte) {
+	if len(data) > 0 {
+		o.a.emit(map[string]any{"type": o.name, "data": string(data)})
+	}
 }
 
 func newExecCmd(a *app) *cobra.Command {
@@ -321,9 +453,15 @@ and finally {"type":"exit","exit_code":N}.
 			if err != nil {
 				return err
 			}
+			sigCh, stop := watchSignals()
+			defer stop()
+			o.signals, o.outlives = sigCh, true
 			id := args[0]
 			d, err := cl.GetSandbox(a.ctx, id)
 			if err != nil {
+				if a.ctx.Err() != nil {
+					return interrupted("interrupted before the command started")
+				}
 				return err
 			}
 			if d.State == "paused" {
@@ -342,6 +480,59 @@ and finally {"type":"exit","exit_code":N}.
 	}
 	o.register(c, true)
 	return c
+}
+
+// createForRun creates run's sandbox. An interrupt does not cut the create
+// off: it has createGrace to answer, so that run can delete what it made, and
+// stopped tells run not to start the command. A second interrupt gives up.
+func (a *app) createForRun(cl *api.Client, req api.NewSandboxV2, sigCh <-chan os.Signal) (sb *api.Sandbox, stopped bool, err error) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	type result struct {
+		sb  *api.Sandbox
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		sb, err := cl.CreateSandbox(ctx, req)
+		done <- result{sb, err}
+	}()
+	var giveUp <-chan time.Time
+	for {
+		select {
+		case r := <-done:
+			if r.err != nil && stopped {
+				r.err = interrupted("interrupted during the create: %w", r.err)
+			}
+			return r.sb, stopped, r.err
+		case <-sigCh:
+			if !stopped {
+				stopped = true
+				giveUp = time.After(createGrace)
+				a.logf("anona-compute: interrupted; waiting up to %s for the create to finish, so the sandbox is not left behind (Ctrl-C again to stop waiting)\n", createGrace)
+				continue
+			}
+		case <-giveUp:
+		}
+		return nil, true, interrupted("interrupted before the create finished; a sandbox may still have been created: check with `%s list`", BinaryName)
+	}
+}
+
+// deleteAfterRun deletes run's sandbox. Signals do not cut it short, because
+// that could leave the sandbox running; runCleanupTimeout bounds it.
+func (a *app) deleteAfterRun(cl *api.Client, id string, sigCh <-chan os.Signal) error {
+	ctx, cancel := context.WithTimeout(context.Background(), runCleanupTimeout)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- cl.KillSandbox(ctx, id) }()
+	for {
+		select {
+		case err := <-done:
+			return err
+		case <-sigCh:
+			a.logf("anona-compute: still deleting sandbox %s (at most %s)\n", id, runCleanupTimeout)
+		}
+	}
 }
 
 func newRunCmd(a *app) *cobra.Command {
@@ -373,8 +564,13 @@ see anona-compute usage.
 			if err != nil {
 				return err
 			}
+			// Watched until the sandbox is deleted, so no signal can end the
+			// CLI in between and leave the sandbox running.
+			sigCh, stop := watchSignals()
+			defer stop()
+			eo.signals, eo.outlives = sigCh, keep
 			started := time.Now()
-			sb, err := cl.CreateSandbox(a.ctx, req)
+			sb, stopped, err := a.createForRun(cl, req, sigCh)
 			if err != nil {
 				return err
 			}
@@ -387,20 +583,21 @@ see anona-compute usage.
 				if keep || deleted {
 					return
 				}
-				kctx, kcancel := context.WithTimeout(context.Background(), 30*time.Second)
+				kctx, kcancel := context.WithTimeout(context.Background(), runCleanupTimeout)
 				defer kcancel()
 				if err := cl.KillSandbox(kctx, sb.SandboxID); err != nil {
 					fmt.Fprintf(a.stderr, "anona-compute: delete %s: %v\n", sb.SandboxID, err)
 				}
 			}()
 
-			ec := a.envdClient(s, sb.SandboxID, sb.EnvdAccessToken, sb.EnvdVersion, sb.Domain, eo.user)
-			code, runErr := a.runRemote(ec, buildCommand(args), eo)
+			code, runErr := 130, interrupted("interrupted before the command started")
+			if !stopped {
+				ec := a.envdClient(s, sb.SandboxID, sb.EnvdAccessToken, sb.EnvdVersion, sb.Domain, eo.user)
+				code, runErr = a.runRemote(ec, buildCommand(args), eo)
+			}
 
 			if !keep {
-				kctx, kcancel := context.WithTimeout(context.Background(), 30*time.Second)
-				err := cl.KillSandbox(kctx, sb.SandboxID)
-				kcancel()
+				err := a.deleteAfterRun(cl, sb.SandboxID, sigCh)
 				deleted = true
 				if err != nil && api.StatusOf(err) != http.StatusNotFound {
 					fmt.Fprintf(a.stderr, "anona-compute: delete %s: %v\n", sb.SandboxID, err)

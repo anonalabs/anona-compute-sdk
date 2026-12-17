@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/anonalabs/anona-compute-sdk/cli/internal/envd"
+	"github.com/anonalabs/anona-compute-sdk/cli/internal/logtext"
 )
 
 // maxBuffered is how much output of each stream of a background process the
@@ -33,6 +34,8 @@ type outBuf struct {
 	// is a ring of exactly that size. While it grows, head is 0 and
 	// len(data) == n.
 	data []byte
+	// wrote is when the newest byte was written.
+	wrote time.Time
 }
 
 func (b *outBuf) capacity() int {
@@ -43,6 +46,9 @@ func (b *outBuf) capacity() int {
 }
 
 func (b *outBuf) write(p []byte) {
+	if len(p) > 0 {
+		b.wrote = time.Now()
+	}
 	size := b.capacity()
 	if len(p) >= size {
 		// Only the last size bytes of p survive; everything before goes.
@@ -100,6 +106,28 @@ func (b *outBuf) from(off int64, max int) (chunk []byte, next int64, dropped int
 		copy(chunk[k:], b.data)
 	}
 	return chunk, b.base + int64(stop), dropped
+}
+
+// text is from without a character cut in two at the end of the chunk, which
+// would reach the caller as replacement characters; next points at its start.
+// When the rest of it has not been written yet, wait is how much longer to
+// expect it, if open says that the stream may still grow.
+func (b *outBuf) text(off int64, max int, open bool) (chunk []byte, next, dropped int64, wait time.Duration) {
+	chunk, next, dropped = b.from(off, max)
+	n := logtext.Whole(chunk)
+	cut := int64(len(chunk) - n)
+	switch {
+	case cut == 0:
+	case next < b.end():
+		if n > 0 { // else max is smaller than one character: move on regardless
+			return chunk[:n], next - cut, dropped, 0
+		}
+	case open:
+		if wait = logtext.SplitHold - time.Since(b.wrote); wait > 0 {
+			return chunk[:n], next - cut, dropped, wait
+		}
+	}
+	return chunk, next, dropped, 0
 }
 
 // proc is a background process started through this server.

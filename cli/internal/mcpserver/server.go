@@ -1180,20 +1180,26 @@ func (s *server) readProcess(ctx context.Context, _ *mcp.CallToolRequest, in rea
 	deadline := time.Now().Add(time.Duration(in.WaitSeconds) * time.Second)
 	for {
 		p.mu.Lock()
-		newOutput := p.stdout.end() > in.StdoutOffset || p.stderr.end() > in.StderrOffset
+		so, sn, sd, sw := p.stdout.text(in.StdoutOffset, max, p.running)
+		eo, en, ed, ew := p.stderr.text(in.StderrOffset, max, p.running)
+		newOutput := sn > in.StdoutOffset || en > in.StderrOffset
 		if newOutput || !p.running || !time.Now().Before(deadline) {
-			so, sn, sd := p.stdout.from(in.StdoutOffset, max)
-			eo, en, ed := p.stderr.from(in.StderrOffset, max)
 			out := readProcOut{PID: p.pid, Command: p.command, Running: p.running, ExitCode: p.exitCode, Error: p.err,
 				Stdout: string(so), Stderr: string(eo), StdoutOffset: sn, StderrOffset: en,
-				MoreOutput: sn < p.stdout.end() || en < p.stderr.end(), DroppedBytes: sd + ed}
+				MoreOutput: (sw == 0 && sn < p.stdout.end()) || (ew == 0 && en < p.stderr.end()), DroppedBytes: sd + ed}
 			p.mu.Unlock()
 			s.procs.noteRead(p, !out.MoreOutput)
 			return nil, out, nil
 		}
 		ch := p.changed
 		p.mu.Unlock()
-		t := time.NewTimer(time.Until(deadline))
+		wait := time.Until(deadline)
+		for _, w := range []time.Duration{sw, ew} {
+			if w > 0 {
+				wait = min(wait, w)
+			}
+		}
+		t := time.NewTimer(wait)
 		select {
 		case <-ch:
 		case <-t.C:

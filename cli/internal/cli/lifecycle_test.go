@@ -245,8 +245,7 @@ func TestDeleteIsTheVerbAndKillStillWorks(t *testing.T) {
 	if r := e.must("sandbox", "delete", id); r.stderr != "Deleted "+id+"\n" {
 		t.Errorf("sandbox delete: %q", r.stderr)
 	}
-	// Deleting it again is not found (4), as an ID that never existed is,
-	// although the API answers a repeated DELETE with 204.
+	// Deleting it again is not found (4), as an ID that never existed is.
 	if r := e.run("delete", id); r.code != 4 || strings.Contains(r.stderr, "Deleted") {
 		t.Errorf("second delete: exit %d %q, want 4 and no Deleted", r.code, r.stderr)
 	}
@@ -254,6 +253,53 @@ func TestDeleteIsTheVerbAndKillStillWorks(t *testing.T) {
 	h := e.must("kill", "--help").stdout
 	if !strings.Contains(h, "anona-compute delete SANDBOX_ID...") || !strings.Contains(h, "delete, kill, rm") || strings.Contains(h, "Kill sandboxes") {
 		t.Errorf("kill --help:\n%s", h)
+	}
+}
+
+// A sandbox whose pause failed is 404 to a read, but what is left of it is
+// still there to delete, so delete must not stop at the read.
+func TestDeleteAfterAFailedPause(t *testing.T) {
+	e := newEnv(t)
+	failed := func() string {
+		id := e.srv.AddSandbox("base")
+		e.srv.FailPause(id)
+		if r := e.run("info", id); r.code != 4 {
+			t.Fatalf("info: exit %d, want 4", r.code)
+		}
+		return id
+	}
+	id := failed()
+	if r := e.run("delete", id); r.code != 0 || r.stderr != "Deleted "+id+"\n" {
+		t.Errorf("delete: exit %d stderr %q", r.code, r.stderr)
+	}
+	if _, ok := e.srv.Sandbox(id); ok {
+		t.Error("still there after delete")
+	}
+	if r := e.run("delete", id); r.code != 4 || strings.Contains(r.stderr, "Deleted") {
+		t.Errorf("second delete: exit %d stderr %q, want 4", r.code, r.stderr)
+	}
+
+	// Several IDs: the rest are deleted although one is gone.
+	id, live := failed(), e.srv.AddSandbox("base")
+	r := e.run("delete", "--json", id, "nope", live)
+	lines := jsonLines(t, r.stdout)
+	if r.code != 4 || len(lines) != 3 || lines[0]["status"] != "killed" || lines[0]["sandbox_id"] != id ||
+		lines[1]["error"] == nil || lines[2]["status"] != "killed" {
+		t.Errorf("several: exit %d stdout %q stderr %q", r.code, r.stdout, r.stderr)
+	}
+}
+
+// Any other refusal is reported as it is and nothing is called deleted.
+func TestDeleteReportsOtherErrors(t *testing.T) {
+	e := newEnv(t)
+	id := e.srv.AddSandbox("base")
+	e.srv.InjectFault(fakee2b.Fault{Method: "DELETE", Path: "/sandboxes/" + id, Status: 403, Times: 1,
+		Body: `{"code":403,"message":"this key cannot delete sandboxes"}`})
+	if r := e.run("delete", id); r.code != 3 || !strings.Contains(r.stderr, "cannot delete") || strings.Contains(r.stderr, "Deleted") {
+		t.Errorf("exit %d stderr %q, want 3", r.code, r.stderr)
+	}
+	if _, ok := e.srv.Sandbox(id); !ok {
+		t.Error("sandbox deleted despite the refusal")
 	}
 }
 
