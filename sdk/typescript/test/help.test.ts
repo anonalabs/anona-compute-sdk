@@ -1,8 +1,8 @@
-import { InvalidArgumentError, NotFoundError } from "e2b";
-import { describe, expect, it } from "vitest";
+import { ConnectionConfig, InvalidArgumentError, NotFoundError } from "e2b";
+import { describe, expect, it, vi } from "vitest";
 
 import { askForHelp } from "../src/index.js";
-import { sandboxCredentials } from "../src/help.js";
+import { Help, pollTimeoutMs, sandboxCredentials } from "../src/help.js";
 
 const ENV = { ANONA_HELP_URL: "https://api.example.test", ANONA_HELP_TOKEN: "tok", ANONA_SANDBOX_ID: "sbx_1" };
 const NOFILES = { help: "/nonexistent/help.env", sandboxId: "/nonexistent/sandbox-id" };
@@ -134,5 +134,34 @@ describe("HelpRequest gateway fields", () => {
     expect(r.liveViewUrl).toBe("https://x.test/live#t=secret");
     expect(JSON.stringify(r)).not.toContain("secret");
     expect(Object.keys(r)).not.toContain("liveViewUrl");
+  });
+});
+
+describe("long-poll timeout", () => {
+  const cfg = (requestTimeoutMs: number) => ({ requestTimeoutMs }) as unknown as ConnectionConfig;
+
+  it("outlasts a short client timeout", () => {
+    expect(pollTimeoutMs(cfg(3000), 45)).toBeGreaterThanOrEqual(65_000);
+  });
+
+  it("is never shorter than the client's own timeout, and leaves plain reads alone", () => {
+    expect(pollTimeoutMs(cfg(300_000), 45)).toBe(300_000);
+    expect(pollTimeoutMs(cfg(3000), 0)).toBeUndefined();
+  });
+
+  it("is applied to the request Help.get sends", async () => {
+    const spy = vi.spyOn(AbortSignal, "timeout");
+    const fetchFn = vi.fn(async () => new Response(JSON.stringify(req("open")), { status: 200 }));
+    vi.stubGlobal("fetch", fetchFn);
+    try {
+      const help = new Help("sbx_1", new ConnectionConfig({ apiKey: "k", apiUrl: "https://api.example.test", requestTimeoutMs: 3000 } as never));
+      await help.get("r1", 45);
+      expect(spy).toHaveBeenLastCalledWith(65_000);
+      await help.get("r1");
+      expect(spy).toHaveBeenLastCalledWith(3000);
+    } finally {
+      vi.unstubAllGlobals();
+      spy.mockRestore();
+    }
   });
 });

@@ -167,7 +167,7 @@ func (s *server) register(srv *mcp.Server) {
 		Name: "get_sandbox_logs",
 		Description: "Read a sandbox's log, newest last. By default it is the platform's own record of what was done to the sandbox through the API " +
 			"(commands started and their exit codes, files read and written), kept outside the sandbox so nothing inside it can alter it. " +
-			"source=sandbox reads the sandbox's own log instead (the lines its processes printed, and envd's), and source=all both; " +
+			"source=sandbox reads the sandbox's own log instead (envd's record of commands started and ended, not what they printed), and source=all both; " +
 			"those lines come back marked source=sandbox because code inside the sandbox can rewrite or forge them. " +
 			"level filters by minimum severity (default info; debug adds envd's own chatter), search keeps only lines containing that text.",
 		Annotations: annotate(readOnly, "Sandbox logs"),

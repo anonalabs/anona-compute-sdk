@@ -19,6 +19,8 @@ import { getJson, postJson, toError } from "./http.js";
 
 /** Longest single long-poll the gateway honours is 50 s; use less. */
 export const POLL_SECONDS = 45;
+/** Slack on top of a long-poll's hold time before the client gives up on the response. */
+export const POLL_TIMEOUT_MARGIN_SECONDS = 20;
 /** Default time to wait for a person, and the longest a request may be given. */
 export const DEFAULT_TIMEOUT_SECONDS = 900;
 export const MAX_TIMEOUT_SECONDS = 14400;
@@ -110,6 +112,16 @@ async function waitFor(
 }
 
 /** `sandbox.help`: ask a person for help from outside the sandbox, with your API key. */
+/**
+ * Per-request timeout for a long-poll: the hold plus a margin, never below the client's own timeout.
+ * Undefined (the client default) when there is no hold.
+ */
+export function pollTimeoutMs(config: ConnectionConfig, waitSeconds: number): number | undefined {
+  if (!waitSeconds) return undefined;
+  const hold = (Math.floor(waitSeconds) + POLL_TIMEOUT_MARGIN_SECONDS) * 1000;
+  return Math.max(hold, config.requestTimeoutMs || 0);
+}
+
 export class Help {
   constructor(
     private readonly sandboxId: string,
@@ -129,7 +141,9 @@ export class Help {
   /** Read a request; `waitSeconds` (at most 50) long-polls while it is open. */
   async get(requestId: string, waitSeconds = 0): Promise<HelpRequest> {
     const q = waitSeconds ? `?wait=${Math.floor(waitSeconds)}` : "";
-    return toHelpRequest(await getJson<HelpRequest>(this.config, `${this.path}/${encodeURIComponent(requestId)}${q}`));
+    return toHelpRequest(
+      await getJson<HelpRequest>(this.config, `${this.path}/${encodeURIComponent(requestId)}${q}`, pollTimeoutMs(this.config, waitSeconds)),
+    );
   }
 
   /** Mark a request done, which releases the agent waiting on it. Needs a key allowed to manage integrations. */

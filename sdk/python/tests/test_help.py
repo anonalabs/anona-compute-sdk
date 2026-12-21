@@ -111,7 +111,7 @@ def test_outside_uses_the_api_key_and_waits(sandbox, monkeypatch):
         calls.append(("POST", path, body))
         return _req(script.pop(0))
 
-    def get(config, path):
+    def get(config, path, timeout=None):
         calls.append(("GET", path, None))
         return _req(script.pop(0))
 
@@ -150,3 +150,29 @@ def test_request_reads_created_at_sandbox_name_and_keeps_the_live_view_url_out_o
     assert "secret" not in repr(r) and "live_view_url" not in repr(r)
     bare = h.HelpRequest._from(_req())
     assert bare.created_at == "" and bare.sandbox_name == "" and bare.live_view_url is None
+
+
+def test_outside_long_poll_outlasts_a_short_client_timeout(sandbox, monkeypatch):
+    # A 3 s client timeout must not cut the server's 45 s hold short.
+    sandbox.connection_config.request_timeout = 3
+    seen = []
+    script = ["done"]
+
+    def get(config, path, timeout=None):
+        seen.append(timeout)
+        return _req(script.pop(0))
+
+    monkeypatch.setattr(h, "post_json", lambda c, p, b=None: _req("open"))
+    monkeypatch.setattr(h, "get_json", get)
+    assert sandbox.help.ask("login needed").done
+    assert seen and all(t >= 65 for t in seen)
+
+
+def test_poll_timeout_never_shorter_than_the_client_timeout():
+    class C:
+        request_timeout = 300
+
+    assert h._poll_timeout(C(), 45) == 300
+    assert h._poll_timeout(C(), 0) is None
+    C.request_timeout = 3
+    assert h._poll_timeout(C(), 45) == 65

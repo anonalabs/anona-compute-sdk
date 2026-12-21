@@ -40,6 +40,9 @@ MAX_TIMEOUT = 14400
 MAX_REASON = 120
 MAX_MESSAGE = 2000
 
+#: Slack on top of a long-poll's hold time before the client gives up on the response.
+POLL_TIMEOUT_MARGIN = 20
+
 _HELP_ENV_FILE = "/run/anona/help.env"
 _SANDBOX_ID_FILE = "/run/anona/sandbox-id"
 
@@ -114,6 +117,15 @@ def _wait(
     return HelpRequest._from(cur)
 
 
+def _poll_timeout(config: ConnectionConfig, wait: int) -> Optional[float]:
+    """Per-request timeout for a long-poll: the hold plus a margin, never below the client's own timeout."""
+    if not wait:
+        return None
+    t = float(wait) + POLL_TIMEOUT_MARGIN
+    own = config.request_timeout
+    return max(t, float(own)) if own else t
+
+
 class Help:
     """``sandbox.help``: ask a person for help from outside the sandbox, with your API key."""
 
@@ -136,7 +148,8 @@ class Help:
     def get(self, request_id: str, wait: int = 0) -> HelpRequest:
         """Read a request; ``wait`` seconds (at most 50) long-polls while it is open."""
         suffix = f"?wait={int(wait)}" if wait else ""
-        return HelpRequest._from(get_json(self._config, f"{self._path}/{quote(request_id, safe='')}{suffix}") or {})
+        return HelpRequest._from(get_json(self._config, f"{self._path}/{quote(request_id, safe='')}{suffix}",
+                     _poll_timeout(self._config, int(wait))) or {})
 
     def done(self, request_id: str) -> HelpRequest:
         """Mark a request done, which releases the agent waiting on it. Needs a key allowed to manage integrations."""
@@ -160,15 +173,15 @@ class Help:
         first = {"id": req.id, "status": req.status, "sandboxId": req.sandbox_id, "reason": req.reason,
                  "message": req.message, "expiresAt": req.expires_at}
         return _wait(
-            lambda rid, w: _raw_get(self._config, f"{self._path}/{quote(rid, safe='')}?wait={w}"),
+            lambda rid, w: _raw_get(self._config, f"{self._path}/{quote(rid, safe='')}?wait={w}", w),
             first,
             _check(reason, message, timeout),
             _clock,
         )
 
 
-def _raw_get(config: ConnectionConfig, path: str) -> Dict[str, Any]:
-    return get_json(config, path) or {}
+def _raw_get(config: ConnectionConfig, path: str, wait: int = 0) -> Dict[str, Any]:
+    return get_json(config, path, _poll_timeout(config, wait)) or {}
 
 
 # ---------------------------------------------------------------- inside the sandbox

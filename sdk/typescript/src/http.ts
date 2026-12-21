@@ -70,7 +70,10 @@ export async function putJson<T>(
   return request<T>(config, "PUT", path, body);
 }
 
-/** GET `<apiUrl><path>` with the sandbox's API key and return the JSON body. */
-export async function getJson<T>(config: ConnectionConfig, path: string): Promise<T | undefined> {
-  return request<T>(config, "GET", path);
+/**
+ * GET `<apiUrl><path>` with the sandbox's API key and return the JSON body.
+ * `timeoutMs` replaces the connection's request timeout for this call.
+ */
+export async function getJson<T>(config: ConnectionConfig, path: string, timeoutMs?: number): Promise<T | undefined> {
+  return request<T>(config, "GET", path, undefined, timeoutMs);
 }
