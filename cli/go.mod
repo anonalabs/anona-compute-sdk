@@ -2,7 +2,7 @@ module github.com/anonalabs/anona-compute-sdk/cli
 
 go 1.26.0
 
-toolchain go1.26.10
+toolchain go1.26.12
 
 require (
 	connectrpc.com/connect v1.21.0

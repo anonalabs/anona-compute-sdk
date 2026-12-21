@@ -27,11 +27,11 @@ func newLogsCmd(a *app) *cobra.Command {
 By default the log is the platform's own record of what was done to the sandbox
 through the API (commands started, their exit codes, files read and written),
 kept outside the sandbox where nothing inside it can change it. --source sandbox
-shows the sandbox's own log instead (what its processes printed), and --source
-all shows both; those lines are marked [sandbox] because code inside the
-sandbox can edit or forge them. Control characters in a message (\r, \n, \x1b
-and the like) are printed escaped, so one entry is always one line; --json
-prints messages as sent.
+shows the sandbox's own log instead (commands started and ended as its agent saw
+them, not what they printed), and --source all shows both; those lines are
+marked [sandbox] because code inside the sandbox can edit or forge them. Control
+characters in a message (\r, \n, \x1b and the like) are printed escaped, so one
+entry is always one line; --json prints messages as sent.
 
 --follow keeps polling for new lines until the sandbox ends or you press
 Ctrl-C (exit 0).`,

@@ -81,6 +81,12 @@ def put_json(
     return _request(config, "PUT", path, body)
 
 
-def get_json(config: ConnectionConfig, path: str) -> Optional[Dict[str, Any]]:
-    """GET ``<api_url><path>`` with the sandbox's API key; return the JSON body."""
-    return _request(config, "GET", path)
+def get_json(
+    config: ConnectionConfig,
+    path: str,
+    timeout: Optional[float] = None,
+) -> Optional[Dict[str, Any]]:
+    """GET ``<api_url><path>`` with the sandbox's API key; return the JSON body.
+
+    ``timeout`` replaces the connection's request timeout for this call."""
+    return _request(config, "GET", path, None, timeout)
