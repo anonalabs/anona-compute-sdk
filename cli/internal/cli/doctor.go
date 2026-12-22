@@ -208,7 +208,7 @@ func (a *app) doctor() []doctorCheck {
 		case len(names) == 0:
 			add(doctorCheck{Check: "templates", Status: "fail", Detail: "no built-in template is available"})
 		case cat.Engine != nil && !cat.Engine.Verified:
-			add(doctorCheck{Check: "templates", Status: "ok", Detail: fmt.Sprintf("%d built-in: %s (the engine is %s and starts on the next create, so not yet confirmed)",
+			add(doctorCheck{Check: "templates", Status: "ok", Detail: fmt.Sprintf("%d built-in: %s (Anona Compute is %s and starts on the next create, so not yet confirmed)",
 				len(names), strings.Join(names, ", "), cat.Engine.State)})
 		default:
 			add(doctorCheck{Check: "templates", Status: "ok", Detail: fmt.Sprintf("%d built-in: %s", len(names), strings.Join(names, ", "))})

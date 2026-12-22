@@ -32,10 +32,10 @@ them. The one exception is the internet setting: without --internet or
 document (allowOut, denyOut, allow_internet_access, rules) and cannot be
 combined with the other flags.
 
-Before it sends an update, the command reads the current policy and prints a
-warning on stderr naming any allow-out, deny-out or rule entries the update
-will remove. The warning does not stop the update and does not change stdout,
---json or the exit code.
+An update reads the policy before and after it, and prints a warning on stderr
+naming any allow-out, deny-out or rule entries it removed. Entries the platform
+keeps on its own, such as its DNS resolvers, are not named. The warning does
+not change stdout, --json or the exit code.
 
 Opening the network wider than it is now (internet on, a new allowed host, a
 dropped deny entry) needs an API key with the sandboxes:network scope, or a
@@ -71,10 +71,16 @@ made its network settings a ceiling also refuses a policy past them.`,
 				printNetwork(a, n)
 				return nil
 			}
-			a.warnNetworkDrops(cl, id, body)
+			before, beforeErr := cl.Network(a.ctx, id)
+			if beforeErr != nil {
+				fmt.Fprintln(a.stderr, "anona-compute: warning: this replaces the sandbox's whole network policy; settings you do not pass are removed")
+			}
 			ws, err := cl.UpdateNetwork(a.ctx, id, body)
 			if err != nil {
 				return explainNetworkError(err)
+			}
+			if beforeErr == nil {
+				a.warnNetworkDrops(cl, id, before, body)
 			}
 			for _, w := range ws {
 				fmt.Fprintf(a.stderr, "anona-compute: warning: %s\n", w)
@@ -179,42 +185,48 @@ func ruleLabel(r api.NetworkRule) string {
 	return h
 }
 
-// warnNetworkDrops tells the user, on stderr, which current settings the
-// update will remove, since an update replaces the whole policy. If the
-// current policy cannot be read it says only that the policy is replaced. It
-// never fails the command.
-func (a *app) warnNetworkDrops(cl *api.Client, id string, body json.RawMessage) {
-	cur, err := cl.Network(a.ctx, id)
-	if err != nil {
-		fmt.Fprintln(a.stderr, "anona-compute: warning: this replaces the sandbox's whole network policy; settings you do not pass are removed")
-		return
+// warnNetworkDrops tells the user, on stderr, which settings the update
+// removed, since an update replaces the whole policy. It compares the policy
+// before the update with the one the API reports after it, so entries the
+// platform keeps on its own (its DNS resolvers, and the deny-all that comes
+// with --no-internet) are never named. If the policy cannot be read again it
+// falls back to comparing against what was sent, which can name those
+// entries. It never fails the command.
+func (a *app) warnNetworkDrops(cl *api.Client, id string, before *api.EffectiveNetwork, body json.RawMessage) {
+	var allowOut, denyOut, rules []string
+	if after, err := cl.Network(a.ctx, id); err == nil {
+		allowOut, denyOut = after.Policy.AllowOut, after.Policy.DenyOut
+		for _, r := range after.Policy.Rules {
+			rules = append(rules, ruleLabel(r))
+		}
+	} else {
+		var sent struct {
+			AllowOut []string          `json:"allowOut"`
+			DenyOut  []string          `json:"denyOut"`
+			Rules    []api.NetworkRule `json:"rules"`
+		}
+		_ = json.Unmarshal(body, &sent)
+		allowOut, denyOut = sent.AllowOut, sent.DenyOut
+		for _, r := range sent.Rules {
+			rules = append(rules, ruleLabel(r))
+		}
 	}
-	var next struct {
-		AllowOut []string          `json:"allowOut"`
-		DenyOut  []string          `json:"denyOut"`
-		Rules    []api.NetworkRule `json:"rules"`
-	}
-	_ = json.Unmarshal(body, &next)
-	var rules []string
-	for _, r := range next.Rules {
-		rules = append(rules, ruleLabel(r))
-	}
-	var curRules []string
-	for _, r := range cur.Policy.Rules {
-		curRules = append(curRules, ruleLabel(r))
+	var beforeRules []string
+	for _, r := range before.Policy.Rules {
+		beforeRules = append(beforeRules, ruleLabel(r))
 	}
 	var parts []string
-	if d := missingFrom(cur.Policy.AllowOut, next.AllowOut); len(d) > 0 {
+	if d := missingFrom(before.Policy.AllowOut, allowOut); len(d) > 0 {
 		parts = append(parts, fmt.Sprintf("allowOut [%s]", strings.Join(d, ", ")))
 	}
-	if d := missingFrom(cur.Policy.DenyOut, next.DenyOut); len(d) > 0 {
+	if d := missingFrom(before.Policy.DenyOut, denyOut); len(d) > 0 {
 		parts = append(parts, fmt.Sprintf("denyOut [%s]", strings.Join(d, ", ")))
 	}
-	if d := missingFrom(curRules, rules); len(d) > 0 {
+	if d := missingFrom(beforeRules, rules); len(d) > 0 {
 		parts = append(parts, fmt.Sprintf("rules [%s]", strings.Join(d, ", ")))
 	}
 	if len(parts) > 0 {
-		fmt.Fprintf(a.stderr, "anona-compute: warning: %s will be removed (an update replaces the whole policy)\n", strings.Join(parts, "; "))
+		fmt.Fprintf(a.stderr, "anona-compute: warning: removed %s (an update replaces the whole policy)\n", strings.Join(parts, "; "))
 	}
 }
 

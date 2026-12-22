@@ -372,7 +372,7 @@ JSON output:
 
 	pf := root.PersistentFlags()
 	pf.StringVar(&a.profile, "profile", "", "config profile to use (env ANONA_COMPUTE_PROFILE; default \"default\")")
-	pf.StringVar(&a.apiURL, "api-url", "", "API URL (env ANONA_COMPUTE_API_URL, E2B_API_URL; default https://api.<E2B_DOMAIN>)")
+	pf.StringVar(&a.apiURL, "api-url", "", "API URL (env ANONA_COMPUTE_API_URL, E2B_API_URL; default https://api.DOMAIN, where DOMAIN is ANONA_COMPUTE_DOMAIN, ANONA_DOMAIN or E2B_DOMAIN, else compute.anonalabs.com)")
 	pf.StringVar(&a.apiKey, "api-key", "", "API key (env ANONA_COMPUTE_API_KEY, ANONA_API_KEY, E2B_API_KEY)")
 	pf.StringVarP(&a.output, "output", "o", "text", "output format: text or json")
 	pf.BoolVar(&a.jsonFlag, "json", false, "JSON output on stdout (same as -o json)")

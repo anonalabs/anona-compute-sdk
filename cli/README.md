@@ -1,7 +1,7 @@
 # anona-compute CLI
 
 `anona-compute` creates and uses Anona Compute sandboxes through the E2B-compatible
-gateway API, and serves them to AI agents over MCP.
+Anona Compute API, and serves them to AI agents over MCP.
 
 ```shell
 npm install -g @anona-labs/anona-compute                  # installs the released binary for your platform
@@ -41,7 +41,7 @@ anona-compute logout                # revokes the CLI session on the dashboard
 ```
 
 `anona-compute login` uses the OAuth 2.0 device authorization grant (RFC 8628) served
-by the dashboard's Better Auth device-authorization plugin. It prints a URL and
+by the Anona Compute dashboard. It prints a URL and
 a code (for example `ABCD-EFGH`), opens your browser (`--no-browser` to skip),
 and waits. In the browser you sign in, check the code, pick the organization
 (when you belong to more than one) and approve. `--org <slug>` picks the
@@ -49,13 +49,12 @@ organization from the terminal instead.
 
 What the CLI keeps: a dashboard session for this machine (its user agent names
 the host, `CLI on <hostname>`). Every command trades it at
-`POST /api/cli/token` for a gateway JWT that lasts 15 minutes, carrying the
+`POST /api/cli/token` for an access token that lasts 15 minutes, carrying the
 organization, your current role and the session (`sid`). Signing out
 (`anona-compute logout`), revoking the session in the console (CLI & agent
-sessions page), removal from the organization and a role change all reach
-the gateway within seconds, also for JWTs already issued: the dashboard
-records them in Postgres and the gateway follows that list. After a role
-change the CLI (and a running MCP server) fetches a new JWT with the new role
+sessions page), removal from the organization and a role change all take
+effect within seconds, also for tokens already issued. After a role
+change the CLI (and a running MCP server) fetches a new token with the new role
 on its own. The session secret is stored in the OS keychain (macOS Keychain,
 Windows Credential Manager, the Secret Service on Linux) when one works, else
 in `credentials.json` (mode 0600) next to `config.toml`.
@@ -101,8 +100,9 @@ command one JSON object per line, with snake_case keys (`sandbox_id`, `exit_code
 configuration, the credential and the connection. `exec` and `run` exit with the
 remote command's exit code, and 125 when the CLI itself fails; other commands exit
 2 (usage), 3 (auth), 4 (not found), 5 (quota) or 1; `ask-help` also exits 6 when nobody
-answered in time. `keys`, `limits` and `push` are listed but not built yet (they exit 1
-and say so).
+answered in time. `limits` and `push` are listed but not built yet (they exit 1
+and say so). `keys` is a deliberate pointer: API keys are managed in the dashboard, so it prints
+the dashboard address and exits 1.
 
 Shell completion is built in: `anona-compute completion bash|zsh|fish|powershell`
 prints the script (`--help` on it says where to put it). Completing a command or flag
@@ -119,8 +119,7 @@ anona-compute usage --sandbox <id>       # one sandbox's row, wherever it ranks
 anona-compute usage --billing            # plan, rates, invoices
 ```
 
-The gateway serves `GET /v1/usage` and `GET /v1/billing` from the metering
-service. Usage is open to every role of a browser login and to API keys with
+The API serves `GET /v1/usage` and `GET /v1/billing`. Usage is open to every role of a browser login and to API keys with
 the `usage:read` scope (the "Read only" and "Full access" presets have it);
 billing to owners and admins and to keys with `billing:read` ("Full access").
 Keys created before these scopes existed do not have them.
@@ -136,7 +135,7 @@ anona-compute template logs my-env           # newest build's log (follows a run
 anona-compute template delete my-env --yes
 ```
 
-The gateway builds the Dockerfile with BuildKit in an isolated builder, pins
+Anona Compute builds the Dockerfile with BuildKit in an isolated builder, pins
 every `FROM` by digest, adds the Anona runtime (envd) and registers the image
 as a sandbox template. An unchanged context is
 not uploaded twice. Templates built with the E2B SDK's `Template.build` show
@@ -219,21 +218,21 @@ Tools:
 
 Internet access is set at creation only (`create_sandbox`'s `internet`, or `--no-internet` on `anona-compute create`/`run`). `get_sandbox` and `list_sandboxes` do not return it.
 
-Every call goes to the gateway with your credential, so the gateway's tenant,
-role and API key scope checks decide what works: another organization's
+Every call goes to the API with your credential, so your organization,
+role and API key scope decide what works: another organization's
 sandbox is "not found", and a key without `sandboxes:use` cannot run commands.
-A viewer gets only `whoami`, `list_sandboxes`, `get_sandbox`, `list_templates`,
-`get_sandbox_logs`, `get_sandbox_metrics`, `get_usage`, `help_request_status`
+A viewer (and `--read-only`) gets only these ten read-only tools: `whoami`, `list_sandboxes`, `get_sandbox`,
+`list_snapshots`, `list_templates`, `get_sandbox_logs`, `get_sandbox_metrics`, `get_usage`, `help_request_status`
 and view-only `get_live_view_url`. Background process output is kept by the MCP server
 process (last 4 MiB per stream), so it is lost when the agent restarts it.
 
 ## Tests
 
 ```shell
-go test ./...                                  # unit tests (fake gateway and dashboard), no network
+go test ./...                                  # unit tests (fake API and dashboard), no network
 scripts/release.sh 0.0.0                       # cross-compile all six release targets into dist/
 ```
 
 The end-to-end tests in `internal/mcpserver/*_e2e_test.go` skip themselves unless
-`ANONA_MCP_E2E_BIN` names a built binary and the environment points the CLI at a running gateway;
-Anona runs them against its own gateway, a real envd and a real browser login.
+`ANONA_MCP_E2E_BIN` names a built binary and the environment points the CLI at a running Anona Compute API;
+Anona runs them against its own deployment, a real envd and a real browser login.

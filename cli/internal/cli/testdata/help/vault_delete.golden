@@ -11,7 +11,7 @@ rules first, or pass --remove-rules to remove them with the secret. New sandboxe
 then call those hosts without the credential.
 
 Usage:
-  anona-compute vault delete <name> [flags]
+  anona-compute vault delete NAME [flags]
 
 Aliases:
   delete, rm
@@ -22,7 +22,7 @@ Flags:
 
 Global Flags:
       --api-key string             API key (env ANONA_COMPUTE_API_KEY, ANONA_API_KEY, E2B_API_KEY)
-      --api-url string             API URL (env ANONA_COMPUTE_API_URL, E2B_API_URL; default https://api.<E2B_DOMAIN>)
+      --api-url string             API URL (env ANONA_COMPUTE_API_URL, E2B_API_URL; default https://api.DOMAIN, where DOMAIN is ANONA_COMPUTE_DOMAIN, ANONA_DOMAIN or E2B_DOMAIN, else compute.anonalabs.com)
       --json                       JSON output on stdout (same as -o json)
   -o, --output string              output format: text or json (default "text")
       --profile string             config profile to use (env ANONA_COMPUTE_PROFILE; default "default")

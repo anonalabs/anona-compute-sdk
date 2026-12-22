@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -111,21 +112,53 @@ func TestNetworkExplainsReachRefusals(t *testing.T) {
 }
 
 // netServer answers GET .../network/effective with policy and counts PUTs.
+// A PUT replaces the served policy with the body it was sent, as the API does.
 func netServer(t *testing.T, policy map[string]any, getStatus int) (*httptest.Server, *int) {
 	t.Helper()
+	return netServerWith(t, netFake{policy: policy, getStatus: getStatus})
+}
+
+// netFake configures netServerWith. platformAllow and platformDeny are added
+// to every policy a PUT sets when it turns internet access off, as the API
+// adds its DNS resolvers and its deny-all. afterStatus, if set, is what every
+// GET answers once a PUT has been made.
+type netFake struct {
+	policy                      map[string]any
+	getStatus, afterStatus      int
+	platformAllow, platformDeny []string
+}
+
+func netServerWith(t *testing.T, f netFake) (*httptest.Server, *int) {
+	t.Helper()
 	puts := new(int)
+	var mu sync.Mutex
+	policy := f.policy
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
 		switch {
 		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/network/effective"):
-			if getStatus != http.StatusOK {
-				w.WriteHeader(getStatus)
-				_ = json.NewEncoder(w).Encode(map[string]any{"code": getStatus, "message": "no"})
+			status := f.getStatus
+			if *puts > 0 && f.afterStatus != 0 {
+				status = f.afterStatus
+			}
+			if status != http.StatusOK {
+				w.WriteHeader(status)
+				_ = json.NewEncoder(w).Encode(map[string]any{"code": status, "message": "no"})
 				return
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"sandboxID": "isb", "source": "sandbox", "tier": "free", "policy": policy})
 		case r.Method == http.MethodPut:
 			*puts++
+			var sent map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&sent)
+			if sent["allow_internet_access"] == false {
+				sent["allowInternetAccess"] = false
+				sent["allowOut"] = append(anyStrings(sent["allowOut"]), f.platformAllow...)
+				sent["denyOut"] = append(anyStrings(sent["denyOut"]), f.platformDeny...)
+			}
+			policy = sent
 			w.WriteHeader(http.StatusNoContent)
 		default:
 			w.WriteHeader(http.StatusNotFound)
@@ -135,17 +168,30 @@ func netServer(t *testing.T, policy map[string]any, getStatus int) (*httptest.Se
 	return srv, puts
 }
 
+func anyStrings(v any) []string {
+	var out []string
+	if l, ok := v.([]any); ok {
+		for _, x := range l {
+			if s, ok := x.(string); ok {
+				out = append(out, s)
+			}
+		}
+	}
+	return out
+}
+
 func TestNetworkWarnsAboutDroppedSettings(t *testing.T) {
-	srv, puts := netServer(t, map[string]any{
+	current := map[string]any{
 		"allowInternetAccess": true,
 		"allowOut":            []string{"1.2.3.4", "pypi.org"},
 		"denyOut":             []string{"10.0.0.0/8"},
 		"rules":               []map[string]any{{"name": "vault", "match": map[string]any{"host": "api.example.com"}}},
-	}, http.StatusOK)
+	}
+	srv, puts := netServer(t, current, http.StatusOK)
 	e := newEnv(t)
 	e.extra["ANONA_COMPUTE_API_URL"] = srv.URL
 	r := e.must("network", "isb", "--allow-out", "pypi.org")
-	for _, want := range []string{"allowOut [1.2.3.4]", "denyOut [10.0.0.0/8]", "rules [api.example.com]", "will be removed"} {
+	for _, want := range []string{"allowOut [1.2.3.4]", "denyOut [10.0.0.0/8]", "rules [api.example.com]", "warning: removed "} {
 		if !strings.Contains(r.stderr, want) {
 			t.Errorf("stderr missing %q: %q", want, r.stderr)
 		}
@@ -156,8 +202,11 @@ func TestNetworkWarnsAboutDroppedSettings(t *testing.T) {
 	if r.stdout != "network policy of isb updated\n" || *puts != 1 {
 		t.Errorf("stdout %q puts %d", r.stdout, *puts)
 	}
+	// A second server, because the first already holds the updated policy.
+	srv2, _ := netServer(t, current, http.StatusOK)
+	e.extra["ANONA_COMPUTE_API_URL"] = srv2.URL
 	j := e.must("network", "isb", "--allow-out", "pypi.org", "--json")
-	if !strings.Contains(j.stderr, "will be removed") {
+	if !strings.Contains(j.stderr, "warning: removed ") {
 		t.Errorf("json stderr: %q", j.stderr)
 	}
 	if got := jsonLines(t, j.stdout); len(got) != 1 || got[0]["status"] != "updated" {
@@ -202,5 +251,48 @@ func TestNetworkNoticeWhenCurrentPolicyUnreadable(t *testing.T) {
 	}
 	if r.stdout != "network policy of isb updated\n" {
 		t.Errorf("stdout %q", r.stdout)
+	}
+}
+
+// The API keeps its DNS resolvers and the deny-all of --no-internet whatever
+// the update says, so the warning must not name them.
+func TestNetworkWarningSkipsEntriesThePlatformKeeps(t *testing.T) {
+	srv, _ := netServerWith(t, netFake{
+		policy: map[string]any{
+			"allowInternetAccess": false,
+			"allowOut":            []string{"pypi.org", "1.1.1.1", "1.0.0.1"},
+			"denyOut":             []string{"0.0.0.0/0"},
+			"rules":               []map[string]any{{"name": "anona-allow-host-pypi.org", "match": map[string]any{"host": "pypi.org"}}},
+		},
+		getStatus:     http.StatusOK,
+		platformAllow: []string{"1.1.1.1", "1.0.0.1"},
+		platformDeny:  []string{"0.0.0.0/0"},
+	})
+	e := newEnv(t)
+	e.extra["ANONA_COMPUTE_API_URL"] = srv.URL
+	r := e.must("network", "isb", "--no-internet", "--allow-out", "github.com")
+	if !strings.Contains(r.stderr, "warning: removed allowOut [pypi.org]") {
+		t.Errorf("stderr does not name pypi.org as removed: %q", r.stderr)
+	}
+	for _, kept := range []string{"1.1.1.1", "1.0.0.1", "0.0.0.0/0", "denyOut"} {
+		if strings.Contains(r.stderr, kept) {
+			t.Errorf("stderr names %q, which the platform keeps: %q", kept, r.stderr)
+		}
+	}
+}
+
+// When the policy cannot be read again after the update, the warning falls
+// back to comparing against what was sent.
+func TestNetworkWarningFallsBackWhenPolicyUnreadableAfter(t *testing.T) {
+	srv, puts := netServerWith(t, netFake{
+		policy:      map[string]any{"allowOut": []string{"a.com", "b.com"}},
+		getStatus:   http.StatusOK,
+		afterStatus: http.StatusInternalServerError,
+	})
+	e := newEnv(t)
+	e.extra["ANONA_COMPUTE_API_URL"] = srv.URL
+	r := e.run("network", "isb", "--allow-out", "b.com")
+	if r.code != 0 || *puts != 1 || !strings.Contains(r.stderr, "warning: removed allowOut [a.com]") {
+		t.Errorf("exit %d puts %d stderr %q", r.code, *puts, r.stderr)
 	}
 }
