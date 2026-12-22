@@ -24,6 +24,18 @@ name: cli-publish
 # skip_npm creates the tags and the GitHub release and publishes nothing to npm,
 # for a version that is already on npm.
 #
+# TWO-STEP RELEASES. npm_tag (default latest) is the npm dist-tag every package
+# is published under. Publishing to another tag, say next, is a test release:
+# `npm install -g @anona-labs/anona-compute` still gets the old version, the
+# GitHub release is a prerelease and is not marked latest, and cli/v<version>
+# is not pushed, so `go install ...@latest` does not move either. Install it
+# with `npm install -g @anona-labs/anona-compute@next`, and once it is good run
+# this workflow again with mode promote and the same version. Promote builds
+# nothing: it checks that all seven packages are on npm at that version, moves
+# their latest dist-tag to it, pushes cli/v<version> at the commit cli-v<version>
+# points to, and marks the GitHub release as the latest full release. With
+# npm_tag latest, publish behaves exactly as it always has.
+#
 # A run that fails partway can be dispatched again with the same version, as long
 # as nothing under cli/ has changed: the tags and the release are kept when they
 # match, and npm packages already published are skipped.
@@ -43,8 +55,19 @@ on:
       version:
         description: "Version to release, X.Y.Z. Stamped into the binaries; used for the tags, the archives and every npm package."
         required: true
+      mode:
+        description: "publish: build and release the version. promote: make an already published test release the latest (no build)."
+        type: choice
+        options:
+          - publish
+          - promote
+        default: publish
+      npm_tag:
+        description: "publish only: npm dist-tag to publish under. Anything but latest is a test release (GitHub prerelease, no cli/v tag) to promote later."
+        required: false
+        default: latest
       dry_run:
-        description: "Build and check only: no tag, no release, no publish. Run this first."
+        description: "Check only and print what would happen: no tag, no release, no publish, no dist-tag. Run this first."
         type: boolean
         default: true
       skip_npm:
@@ -64,18 +87,35 @@ concurrency:
 
 jobs:
   build:
+    if: ${{ inputs.mode == 'publish' }}
     runs-on: ubuntu-24.04
     permissions:
       contents: read
     steps:
-      - name: validate version
+      - name: validate version and npm tag
         env:
           VERSION: ${{ inputs.version }}
+          NPM_TAG: ${{ inputs.npm_tag }}
         run: |
           echo "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || {
             echo "version must look like X.Y.Z, got: $VERSION"
             exit 1
           }
+          echo "$NPM_TAG" | grep -Eq '^[a-z][a-z0-9-]*$' || {
+            echo "npm_tag must be a lowercase dist-tag name ([a-z][a-z0-9-]*), got: $NPM_TAG"
+            exit 1
+          }
+          # npm refuses a tag that is a valid semver range. Within the pattern
+          # above those are exactly x and v<digits> (with any number of v's).
+          if echo "$NPM_TAG" | grep -Eq '^v*(x|[0-9]+)$'; then
+            echo "npm_tag must not look like a version or a version range, got: $NPM_TAG"
+            exit 1
+          fi
+          if [ "$NPM_TAG" = latest ]; then
+            echo "publishing $VERSION as the latest release"
+          else
+            echo "publishing $VERSION to npm tag $NPM_TAG: GitHub prerelease, no cli/v$VERSION tag; promote it later"
+          fi
 
       - name: refuse a version that is already on npm
         if: ${{ !inputs.skip_npm }}
@@ -208,7 +248,7 @@ jobs:
 
   tag:
     needs: build
-    if: ${{ !inputs.dry_run && github.ref == 'refs/heads/main' }}
+    if: ${{ inputs.mode == 'publish' && !inputs.dry_run && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-24.04
     environment: sdk-release
     permissions:
@@ -218,9 +258,10 @@ jobs:
         with:
           fetch-depth: 0 # the idempotency check reads refs/tags
           fetch-tags: true
-      - name: tag cli-v${{ inputs.version }} and cli/v${{ inputs.version }}
+      - name: tag cli-v${{ inputs.version }} (and cli/v${{ inputs.version }} for a latest release)
         env:
           VERSION: ${{ inputs.version }}
+          NPM_TAG: ${{ inputs.npm_tag }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -230,7 +271,15 @@ jobs:
           # changed since it (a fix to this workflow, say); otherwise it is a real
           # conflict and stops the run.
           want="$(git rev-parse HEAD)"
-          for tag in "cli-v$VERSION" "cli/v$VERSION"; do
+          # A test release gets no Go tag: cli/v<version> is what moves
+          # `go install ...@latest`, so it is pushed by promote instead.
+          tags=("cli-v$VERSION")
+          if [ "$NPM_TAG" = latest ]; then
+            tags+=("cli/v$VERSION")
+          else
+            echo "npm tag is $NPM_TAG: not pushing cli/v$VERSION until promote"
+          fi
+          for tag in "${tags[@]}"; do
             if existing="$(git rev-parse -q --verify "refs/tags/$tag^{commit}")"; then
               if [ "$existing" = "$want" ]; then
                 echo "$tag already points at $want"
@@ -248,7 +297,7 @@ jobs:
 
   release:
     needs: tag
-    if: ${{ !inputs.dry_run && github.ref == 'refs/heads/main' }}
+    if: ${{ inputs.mode == 'publish' && !inputs.dry_run && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-24.04
     environment: sdk-release
     permissions:
@@ -261,6 +310,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ inputs.version }}
+          NPM_TAG: ${{ inputs.npm_tag }}
           NOTES: ${{ inputs.notes }}
         # No checkout: this job uploads files built above and runs nothing else.
         run: |
@@ -276,25 +326,39 @@ jobs:
             echo "release $tag already exists with these archives"
             exit 0
           fi
+          # A test release (npm_tag other than latest) is a prerelease and is not
+          # marked latest; promote changes both. It has no Go tag yet, so its
+          # notes leave the go install line out.
+          extra=()
+          if [ "$NPM_TAG" = latest ]; then
+            go_line="- Go: \`go install github.com/anonalabs/anona-compute-sdk/cli/cmd/anona-compute@v$VERSION\`"
+          else
+            extra=(--prerelease --latest=false)
+            go_line="- Go: available once this test release is promoted."
+          fi
           {
+            if [ "$NPM_TAG" != latest ]; then
+              # shellcheck disable=SC2016 # the backticks are Markdown
+              printf 'Test release, published to the npm tag `%s`.\n\n' "$NPM_TAG"
+            fi
             if [ -n "$NOTES" ]; then printf '%s\n\n' "$NOTES"; fi
             cat <<EOF
           ## Install
 
           - npm: \`npm install -g @anona-labs/anona-compute@$VERSION\`
           - Download the archive for your platform below and put \`anona-compute\` on your \`PATH\`. Check it with \`sha256sum -c SHA256SUMS --ignore-missing\`.
-          - Go: \`go install github.com/anonalabs/anona-compute-sdk/cli/cmd/anona-compute@v$VERSION\`
+          $go_line
 
           Documentation: https://compute.anonalabs.com/docs/cli/overview
           EOF
           } > notes.md
           gh release create "$tag" --repo "$GITHUB_REPOSITORY" --verify-tag \
-            --title "CLI $VERSION" --notes-file notes.md \
+            --title "CLI $VERSION" --notes-file notes.md "${extra[@]}" \
             cli/dist/*.tar.gz cli/dist/*.zip cli/dist/SHA256SUMS
 
   npm:
     needs: release
-    if: ${{ !inputs.dry_run && !inputs.skip_npm && github.ref == 'refs/heads/main' }}
+    if: ${{ inputs.mode == 'publish' && !inputs.dry_run && !inputs.skip_npm && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-24.04
     environment: sdk-release
     permissions:
@@ -311,6 +375,7 @@ jobs:
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
           VERSION: ${{ inputs.version }}
+          NPM_TAG: ${{ inputs.npm_tag }}
         # No checkout, no install, no package scripts: this job uploads tarballs.
         # The platform packages go first, so the launcher never names a package
         # that is not there yet. ./ keeps npm from reading dist/npm/x.tgz as a
@@ -319,13 +384,16 @@ jobs:
         # failed partway can be run again.
         run: |
           ls -l ./dist/npm
+          # Validated in build; checked again here because this job holds the token.
+          echo "$NPM_TAG" | grep -Eq '^[a-z][a-z0-9-]*$' || { echo "bad npm_tag: $NPM_TAG"; exit 1; }
+          echo "publishing under the npm tag $NPM_TAG"
           publish() {
             name=$(tar -xzOf "$1" package/package.json | jq -r .name)
             if [ "$(npm view "$name@$VERSION" version 2>/dev/null)" = "$VERSION" ]; then
               echo "$name@$VERSION is already on npm, skipping"
               return 0
             fi
-            if ! out=$(npm publish --access public --provenance --ignore-scripts "$1" 2>&1); then
+            if ! out=$(npm publish --access public --provenance --ignore-scripts --tag "$NPM_TAG" "$1" 2>&1); then
               echo "$out"
               # The registry can lag a publish by minutes, so npm view may miss it.
               if echo "$out" | grep -q "cannot publish over the previously published versions"; then
@@ -340,3 +408,155 @@ jobs:
             publish "$t"
           done
           publish "./dist/npm/anona-labs-anona-compute-$VERSION.tgz"
+
+  # ---- mode: promote ------------------------------------------------------
+  #
+  # Turns a test release (published with an npm_tag other than latest) into the
+  # latest release. Builds nothing and runs nothing from the tree. promote-check
+  # holds no credential and is all a dry run does; it refuses before anything is
+  # written if any of the seven packages is missing at this version, if the
+  # GitHub release or its tag is missing, if cli/v<version> already exists at a
+  # different commit, or if latest would move backwards. Every step is
+  # idempotent, so a promote that failed partway is finished by running it again.
+  promote-check:
+    if: ${{ inputs.mode == 'promote' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0 # reads refs/tags
+          fetch-tags: true
+      - name: check that version ${{ inputs.version }} can be promoted
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          echo "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || {
+            echo "version must look like X.Y.Z, got: $VERSION"
+            exit 1
+          }
+          fail=0
+          pkgs=(anona-compute-linux-x64 anona-compute-linux-arm64 anona-compute-darwin-x64
+                anona-compute-darwin-arm64 anona-compute-win32-x64 anona-compute-win32-arm64
+                anona-compute)
+          for p in "${pkgs[@]}"; do
+            code=$(curl -s -o /dev/null -w '%{http_code}' "https://registry.npmjs.org/@anona-labs%2F$p/$VERSION")
+            if [ "$code" = 200 ]; then
+              echo "ok: @anona-labs/$p@$VERSION is on npm"
+            else
+              echo "@anona-labs/$p@$VERSION is not on npm (HTTP $code): publish it first" >&2
+              fail=1
+            fi
+          done
+          # Promoting an older version would move latest backwards: that is a
+          # rollback, and is done by hand, not by this workflow.
+          current=$(curl -s "https://registry.npmjs.org/-/package/@anona-labs%2Fanona-compute/dist-tags" | jq -r '.latest // empty')
+          echo "current latest on npm: ${current:-none}"
+          if [ -n "$current" ] && [ "$current" != "$VERSION" ] \
+             && [ "$(printf '%s\n%s\n' "$current" "$VERSION" | sort -V | tail -n1)" = "$current" ]; then
+            echo "latest is $current, newer than $VERSION: refusing to move it backwards" >&2
+            fail=1
+          fi
+          if ! rel_commit=$(git rev-parse -q --verify "refs/tags/cli-v$VERSION^{commit}"); then
+            echo "tag cli-v$VERSION does not exist: publish the version first" >&2
+            exit 1
+          fi
+          echo "ok: cli-v$VERSION points at $rel_commit"
+          if go_commit=$(git rev-parse -q --verify "refs/tags/cli/v$VERSION^{commit}"); then
+            if [ "$go_commit" = "$rel_commit" ]; then
+              echo "ok: cli/v$VERSION already points at $rel_commit"
+            else
+              echo "cli/v$VERSION already exists at $go_commit, not $rel_commit" >&2
+              fail=1
+            fi
+          else
+            echo "ok: cli/v$VERSION does not exist yet"
+          fi
+          if ! pre=$(gh release view "cli-v$VERSION" --repo "$GITHUB_REPOSITORY" --json isPrerelease --jq .isPrerelease); then
+            echo "GitHub release cli-v$VERSION does not exist" >&2
+            exit 1
+          fi
+          echo "ok: GitHub release cli-v$VERSION exists (prerelease: $pre)"
+          [ "$fail" = 0 ] || exit 1
+          if [ "$DRY_RUN" = true ]; then w="would"; else w="will"; fi
+          echo
+          echo "promote $w:"
+          for p in "${pkgs[@]}"; do
+            echo "  npm dist-tag add @anona-labs/$p@$VERSION latest"
+          done
+          echo "  push tag cli/v$VERSION at $rel_commit"
+          echo "  gh release edit cli-v$VERSION --prerelease=false --latest"
+
+  promote-npm:
+    needs: promote-check
+    if: ${{ inputs.mode == 'promote' && !inputs.dry_run && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-24.04
+    environment: sdk-release
+    permissions: {} # npm only; the token comes from the environment
+    steps:
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+          registry-url: "https://registry.npmjs.org"
+      - name: move the latest dist-tag to ${{ inputs.version }}
+        env:
+          # The same token the npm job publishes with. A dist-tag change needs a
+          # token: npm trusted publishing (OIDC) covers `npm publish` only.
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          VERSION: ${{ inputs.version }}
+        # No checkout and no package scripts. The platform packages go first, so
+        # the launcher marked latest never names a platform package that is not.
+        run: |
+          pkgs=(anona-compute-linux-x64 anona-compute-linux-arm64 anona-compute-darwin-x64
+                anona-compute-darwin-arm64 anona-compute-win32-x64 anona-compute-win32-arm64
+                anona-compute)
+          for p in "${pkgs[@]}"; do
+            name="@anona-labs/$p"
+            if [ "$(npm view "$name@$VERSION" version 2>/dev/null)" != "$VERSION" ]; then
+              echo "$name@$VERSION is not on npm" >&2
+              exit 1
+            fi
+          done
+          for p in "${pkgs[@]}"; do
+            npm dist-tag add "@anona-labs/$p@$VERSION" latest
+          done
+          npm dist-tag ls @anona-labs/anona-compute
+
+  promote-github:
+    needs: promote-npm
+    if: ${{ inputs.mode == 'promote' && !inputs.dry_run && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-24.04
+    environment: sdk-release
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0 # reads refs/tags
+          fetch-tags: true
+      - name: push cli/v${{ inputs.version }} and mark cli-v${{ inputs.version }} the latest release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+        # Runs nothing from the tree: the checkout is only for the tags.
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          want="$(git rev-parse --verify "refs/tags/cli-v$VERSION^{commit}")"
+          tag="cli/v$VERSION"
+          if existing="$(git rev-parse -q --verify "refs/tags/$tag^{commit}")"; then
+            [ "$existing" = "$want" ] || {
+              echo "$tag already exists at $existing, not $want" >&2
+              exit 1
+            }
+            echo "$tag already points at $want"
+          else
+            git tag -a "$tag" -m "CLI $VERSION" "$want"
+            git push origin "refs/tags/$tag"
+          fi
+          gh release edit "cli-v$VERSION" --repo "$GITHUB_REPOSITORY" --prerelease=false --latest
+          gh release view "cli-v$VERSION" --repo "$GITHUB_REPOSITORY" --json tagName,isPrerelease
