@@ -22,6 +22,7 @@ except ImportError as e:  # pragma: no cover - exercised only without the extra
 from e2b.connection_config import ApiParams
 
 from anona_compute._extras import HelpRollbackMixin
+from anona_compute.access import AccessMixin
 from anona_compute._wait import CapacityWaitMixin
 from anona_compute.idle import IdlePause
 from anona_compute.live import MAX_TTL, Live
@@ -30,9 +31,9 @@ from anona_compute.ssh import Ssh
 from anona_compute.tailscale import tailscale_metadata
 
 
-class Sandbox(e2b_desktop.Sandbox, CapacityWaitMixin, HelpRollbackMixin):
+class Sandbox(e2b_desktop.Sandbox, CapacityWaitMixin, HelpRollbackMixin, AccessMixin):
     """``e2b_desktop.Sandbox`` with ``live``, ``ssh``, ``idle_pause``, ``live_url()``, ``help`` /
-    ``ask_for_help``, ``rollback`` and ``create(size=, tailscale=)``, as on ``anona_compute.Sandbox``.
+    ``ask_for_help``, ``rollback``, preview links, public ports, ``rename`` and ``create(size=, tailscale=)``, as on ``anona_compute.Sandbox``.
 
     ``create`` and ``connect`` take ``wait_for_capacity`` and
     ``on_capacity_wait`` as ``anona_compute.Sandbox`` does; the wait repeats

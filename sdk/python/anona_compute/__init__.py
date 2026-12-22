@@ -10,9 +10,14 @@ and ``E2B_API_KEY``; this package is optional. It adds:
 - ``sandbox.ask_for_help(reason)`` / ``anona_compute.ask_for_help(reason)``: ask a person for help
   and wait until they mark it done; the second form is for code running inside the sandbox.
 - ``sandbox.idle_pause``: pause the sandbox once nothing has used it for a while.
+- ``sandbox.create_preview_link(port)``, ``make_port_public(port)``, ``get_access()`` and
+  ``rename(name)``: share a port and name the sandbox (``anona_compute.access``).
 - ``Sandbox.create`` and ``Sandbox.connect`` wait for capacity: while the fleet
   is full they retry a ``503`` marked ``Should-Retry: true`` after its
   ``Retry-After``, for up to 10 minutes (``wait_for_capacity``, ``0`` = off).
+- ``PlanLimitError`` and ``RateLimitedError`` (``anona_compute.errors``): a plan
+  limit, which waiting does not clear, told apart from a rate limit, which
+  ``retry_after`` seconds do.
 
 Environment mapping (only variables the E2B SDK 2.61.0 reads in
 ``e2b/connection_config.py`` are targeted):
@@ -33,6 +38,21 @@ from importlib.metadata import PackageNotFoundError, version as _version
 from anona_compute import _auth
 from anona_compute._capacity import DEFAULT_WAIT_FOR_CAPACITY, CapacityWait
 from anona_compute._config import DEFAULT_API_URL, DEFAULT_DOMAIN, ENV_MAP, configure
+from anona_compute.access import (
+    DEFAULT_PREVIEW_TTL,
+    MAX_PREVIEW_TTL,
+    MIN_PREVIEW_TTL,
+    RESERVED_PORTS,
+    PreviewLink,
+    SandboxAccess,
+)
+from anona_compute.errors import (
+    PlanLimitAuthenticationError,
+    PlanLimitError,
+    PlanLimitRateLimitError,
+    PlanLimitSandboxError,
+    RateLimitedError,
+)
 from anona_compute.help import Help, HelpRequest, ask_for_help
 from anona_compute.idle import MAX_IDLE_PAUSE_MINUTES, IdlePause
 from anona_compute.live import Live, ViewerToken
@@ -63,18 +83,29 @@ __all__ = [
     "CapacityWait",
     "DEFAULT_API_URL",
     "DEFAULT_DOMAIN",
+    "DEFAULT_PREVIEW_TTL",
     "DEFAULT_WAIT_FOR_CAPACITY",
     "ENV_MAP",
     "MAX_IDLE_PAUSE_MINUTES",
+    "MAX_PREVIEW_TTL",
+    "MIN_PREVIEW_TTL",
+    "PreviewLink",
     "Help",
     "HelpRequest",
     "IdlePause",
     "Live",
+    "PlanLimitAuthenticationError",
+    "PlanLimitError",
+    "PlanLimitRateLimitError",
+    "PlanLimitSandboxError",
+    "RESERVED_PORTS",
     "ROLLBACK_TIMEOUT",
+    "RateLimitedError",
     "RollbackResult",
     "SIZES",
     "ask_for_help",
     "Sandbox",
+    "SandboxAccess",
     "SandboxSize",
     "Ssh",
     "SshCertificate",

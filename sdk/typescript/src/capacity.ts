@@ -19,8 +19,14 @@
  * the SDK makes on Node publishes, for the requests made inside one attempt.
  * Where that channel is missing (a browser), the wait is off and errors are
  * thrown as before.
+ *
+ * The body of an error response is read from `undici:request:bodyChunkReceived`
+ * (published by the undici e2b ships with), so a plan limit or a rate limit is
+ * thrown as the typed error from `./errors.ts`, a subclass of what e2b threw.
  */
 import type { Logger } from "e2b";
+
+import { toTypedError } from "./errors.js";
 
 /** Milliseconds a create or connect keeps retrying by default. */
 export const DEFAULT_WAIT_FOR_CAPACITY_MS = 600_000;
@@ -110,7 +116,13 @@ interface Capture {
   status?: number;
   shouldRetry?: string;
   retryAfter?: string;
+  requestId?: string;
+  /** Body chunks of an error response (status 400 and up), up to MAX_BODY bytes. */
+  body?: Uint8Array[];
+  bodyBytes?: number;
 }
+
+const MAX_BODY = 64 * 1024;
 
 interface Store<T> {
   run<R>(store: T, fn: () => R): R;
@@ -145,6 +157,9 @@ function install(): boolean {
       delete capture.status;
       delete capture.shouldRetry;
       delete capture.retryAfter;
+      delete capture.requestId;
+      delete capture.body;
+      delete capture.bodyBytes;
     });
     dc.subscribe("undici:request:headers", (m) => {
       const { request, response } = m as { request?: object; response?: { statusCode?: number; headers?: unknown[] } };
@@ -156,13 +171,45 @@ function install(): boolean {
         const name = String(h[i]).toLowerCase();
         if (name === "should-retry") capture.shouldRetry = String(h[i + 1]);
         else if (name === "retry-after") capture.retryAfter = String(h[i + 1]);
+        else if (name === "x-request-id") capture.requestId = String(h[i + 1]);
       }
+      if ((capture.status ?? 0) >= 400) {
+        capture.body = [];
+        capture.bodyBytes = 0;
+      }
+    });
+    dc.subscribe("undici:request:bodyChunkReceived", (m) => {
+      const { request, chunk } = m as { request?: object; chunk?: Uint8Array };
+      const capture = request ? owners.get(request) : undefined;
+      if (!capture?.body || !(chunk instanceof Uint8Array)) return;
+      if ((capture.bodyBytes ?? 0) + chunk.byteLength > MAX_BODY) return;
+      capture.body.push(chunk.slice());
+      capture.bodyBytes = (capture.bodyBytes ?? 0) + chunk.byteLength;
     });
     store = als;
   } catch {
     store = undefined;
   }
   return store !== undefined;
+}
+
+/** `error` as the typed plan-limit or rate-limit error, from what the response said. */
+function typed(error: unknown, c: Capture): unknown {
+  try {
+    let body: string | undefined;
+    if (c.body && c.body.length > 0) {
+      const all = new Uint8Array(c.bodyBytes ?? 0);
+      let at = 0;
+      for (const chunk of c.body) {
+        all.set(chunk, at);
+        at += chunk.byteLength;
+      }
+      body = new TextDecoder().decode(all);
+    }
+    return toTypedError(error, { status: c.status, retryAfter: c.retryAfter, requestId: c.requestId, body });
+  } catch {
+    return error;
+  }
 }
 
 function retryable(c: Capture): boolean {
@@ -198,7 +245,9 @@ export const clock = {
 
 /**
  * Run `attempt`, retrying while it fails on a `503` marked `Should-Retry:
- * true`, until the wait runs out; then the last error is thrown unchanged.
+ * true`, until the wait runs out; then the last error is thrown. A plan
+ * limit or a rate limit is thrown as its typed error (`./errors.ts`), any
+ * other error unchanged.
  * `signal` (the caller's) cancels a wait in progress.
  */
 export async function withCapacityWait<T>(
@@ -208,7 +257,7 @@ export async function withCapacityWait<T>(
 ): Promise<T> {
   const budget = resolveWaitMs(opts?.waitForCapacityMs);
   const onWait = opts?.onCapacityWait ?? defaults.onCapacityWait;
-  if (budget <= 0 || !install() || !store) return attempt();
+  if (!install() || !store) return attempt();
   const als = store;
   const start = clock.now();
   for (let n = 1; ; n++) {
@@ -216,10 +265,10 @@ export async function withCapacityWait<T>(
     try {
       return await als.run(capture, attempt);
     } catch (error) {
-      if (!retryable(capture) || opts?.signal?.aborted) throw error;
+      if (budget <= 0 || !retryable(capture) || opts?.signal?.aborted) throw typed(error, capture);
       const elapsedMs = clock.now() - start;
       const remainingMs = budget - elapsedMs;
-      if (remainingMs <= 0) throw error;
+      if (remainingMs <= 0) throw typed(error, capture);
       const delayMs = Math.min(retryDelayMs(capture.retryAfter, clock.random), remainingMs);
       opts?.logger?.info?.(
         `${what}: the service is not ready (no capacity free yet, or starting); retrying in ` +

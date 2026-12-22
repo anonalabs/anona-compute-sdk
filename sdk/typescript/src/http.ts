@@ -7,6 +7,13 @@ import {
   SandboxError,
 } from "e2b";
 
+import { toTypedError } from "./errors.js";
+
+/**
+ * The error for a gateway error response. A plan limit or a rate limit is the
+ * typed error from `./errors.ts`, which also extends the class below that the
+ * same status threw before.
+ */
 export async function toError(res: Response): Promise<Error> {
   const text = await res.text();
   let message = text;
@@ -19,10 +26,21 @@ export async function toError(res: Response): Promise<Error> {
     // not JSON; keep the raw text
   }
   const msg = `${res.status}: ${message}` + (requestId ? ` (request ${requestId})` : "");
-  if (res.status === 400) return new InvalidArgumentError(msg);
-  if (res.status === 401 || res.status === 403) return new AuthenticationError(msg);
-  if (res.status === 404) return new NotFoundError(msg);
-  if (res.status === 429) return new RateLimitError(msg);
+  const plain = plainError(res.status, msg);
+  return toTypedError(plain, {
+    status: res.status,
+    retryAfter: res.headers.get("retry-after"),
+    requestId,
+    body: text,
+    message: msg,
+  }) as Error;
+}
+
+function plainError(status: number, msg: string): Error {
+  if (status === 400) return new InvalidArgumentError(msg);
+  if (status === 401 || status === 403) return new AuthenticationError(msg);
+  if (status === 404) return new NotFoundError(msg);
+  if (status === 429) return new RateLimitError(msg);
   return new SandboxError(msg);
 }
 

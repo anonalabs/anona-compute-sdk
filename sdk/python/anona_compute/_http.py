@@ -14,8 +14,24 @@ from e2b.exceptions import (
     SandboxException,
 )
 
+from anona_compute import errors
+
 
 def _error(resp: httpx.Response) -> Exception:
+    """The exception for an error response. A plan limit or a rate limit is
+    the typed error from ``anona_compute.errors``, which also subclasses the
+    class below that the same status raised before."""
+    err = _plain_error(resp)
+    try:
+        body = resp.json()
+    except ValueError:
+        body = None
+    if not isinstance(body, dict):
+        return err
+    return errors.upgrade(err, resp.status_code, body, resp.headers, message=str(err))
+
+
+def _plain_error(resp: httpx.Response) -> Exception:
     request_id = resp.headers.get("X-Request-Id")
     try:
         body = resp.json()

@@ -38,6 +38,8 @@ class FakeGateway:
         # Canned errors: (path, status, body, headers), answered in order to
         # POSTs to that path before the normal handling resumes.
         self.faults: List[Tuple[str, int, Dict[str, Any], Dict[str, str]]] = []
+        # The team's plan; "free" refuses public ports.
+        self.plan = "pro"
         gw = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -135,6 +137,26 @@ class FakeGateway:
                                 "embedUrl": f"https://stream.compute.anonalabs.com/embed/v1/{sid}?mode={mode}#t={token}",
                             },
                         )
+                    if action == "preview-links":
+                        port, ttl = int(body["port"]), int(body.get("ttlSeconds") or 3600)
+                        if port in (49983, 49800):
+                            return self._send(400, {"code": 400, "message": f"port {port} belongs to the platform"})
+                        exp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(int(time.time()) + ttl))
+                        return self._send(
+                            201,
+                            {
+                                "url": f"https://{port}-{sid}.sbx.compute.anonalabs.com/?anona_sig=sig&anona_exp=1",
+                                "sandboxID": sid,
+                                "port": port,
+                                "expiresAt": exp,
+                            },
+                        )
+                    if action == "preview-links:revoke-all":
+                        gw.revoked.append(sid)
+                        self.send_response(204)
+                        self.send_header("Content-Length", "0")
+                        self.end_headers()
+                        return None
                     if action == "viewer-tokens:revoke-all":
                         gw.revoked.append(sid)
                         return self._send(200, {"epoch": len(gw.revoked)})
@@ -160,8 +182,53 @@ class FakeGateway:
                 gw.requests.append(("GET", self.path, {k.lower(): v for k, v in self.headers.items()}, None))
                 if self.headers.get("X-API-Key") != API_KEY:
                     return self._send(401, {"code": 401, "message": "Invalid API key"})
+                parts = self.path.strip("/").split("/")
+                if parts[:2] == ["v1", "sandboxes"] and len(parts) == 4 and parts[3] == "access":
+                    if parts[2] not in gw.sandboxes:
+                        return self._send(404, {"code": 404, "message": "sandbox not found"})
+                    return self._send(200, gw.access_json(parts[2]))
                 if self.path.split("?")[0] == "/snapshots":
                     return self._send(200, [gw.snapshot_json(s) for s in gw.snapshots])
+                return self._send(404, {"code": 404, "message": "not found"})
+
+            def do_PUT(self) -> None:  # noqa: N802
+                length = int(self.headers.get("Content-Length") or 0)
+                raw = self.rfile.read(length) if length else b""
+                body = json.loads(raw) if raw else None
+                gw.requests.append(("PUT", self.path, {k.lower(): v for k, v in self.headers.items()}, body))
+                if self.headers.get("X-API-Key") != API_KEY:
+                    return self._send(401, {"code": 401, "message": "Invalid API key"})
+                parts = self.path.strip("/").split("/")
+                if parts[:2] != ["v1", "sandboxes"] or len(parts) < 4:
+                    return self._send(404, {"code": 404, "message": "not found"})
+                sid = parts[2]
+                if sid not in gw.sandboxes:
+                    return self._send(404, {"code": 404, "message": f"sandbox {sid!r} not found"})
+                sb = gw.sandboxes[sid]
+                if len(parts) == 5 and parts[3] == "ports":
+                    port = int(parts[4])
+                    if not isinstance((body or {}).get("public"), bool):
+                        return self._send(400, {"code": 400, "message": 'body must be {"public": true|false}'})
+                    ports = set(sb.get("publicPorts", []))
+                    if body["public"]:
+                        if gw.plan == "free":
+                            return self._send(403, {"code": 403, "error_code": "public_ports_paid_only", "plan": "free",
+                                                    "message": "on the Free plan every port of a sandbox stays private"},
+                                              {"Should-Retry": "false"})
+                        ports.add(port)
+                    else:
+                        ports.discard(port)
+                    sb["publicPorts"] = sorted(ports)
+                    return self._send(200, gw.access_json(sid))
+                if len(parts) == 4 and parts[3] == "name":
+                    name = (body or {}).get("name")
+                    if not isinstance(name, str):
+                        return self._send(400, {"code": 400, "message": 'body must be {"name": "..."}'})
+                    name = name.strip()
+                    if len(name) > 64 or (name and not name[0].isalnum()):
+                        return self._send(400, {"code": 400, "message": "name must be 1 to 64 letters, digits, spaces, dots, dashes or underscores, starting with a letter or digit"})
+                    sb["name"] = name
+                    return self._send(200, {"sandboxID": sid, "name": name})
                 return self._send(404, {"code": 404, "message": "not found"})
 
             def do_DELETE(self) -> None:  # noqa: N802
@@ -203,6 +270,15 @@ class FakeGateway:
             "envdVersion": "0.2.0",
             "envdAccessToken": "envd-token",
             "domain": "sbx.compute.anonalabs.com",
+        }
+
+    def access_json(self, sid: str) -> Dict[str, Any]:
+        sb = self.sandboxes[sid]
+        return {
+            "sandboxID": sid,
+            "allowPublicTraffic": sb.get("allowPublicTraffic", False),
+            "publicPorts": sb.get("publicPorts", []),
+            "idlePauseMinutes": sb.get("idlePauseMinutes", 0),
         }
 
     def snapshot_json(self, snap: str) -> Dict[str, Any]:
