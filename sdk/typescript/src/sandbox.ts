@@ -7,6 +7,16 @@ import {
   type SandboxOpts,
 } from "e2b";
 
+import {
+  type PreviewLink,
+  type PreviewLinkOpts,
+  type SandboxAccess,
+  createPreviewLink,
+  getAccess,
+  rename,
+  revokePreviewLinks,
+  setPortPublic,
+} from "./access.js";
 import { withAnonaAuthError } from "./auth.js";
 import { type CapacityWaitOpts, withCapacityWait } from "./capacity.js";
 import { anonaDefaults } from "./config.js";
@@ -38,8 +48,8 @@ type CreateResponse = Awaited<ReturnType<(typeof E2BSandbox)["createSandbox"]>>;
 type ForkResponse = Awaited<ReturnType<(typeof E2BSandbox)["forkSandbox"]>>;
 
 /**
- * The stock e2b `Sandbox` with Anona defaults, plus `live`, `ssh` and
- * `idlePause`. `create` and `connect` wait for capacity: while the fleet is
+ * The stock e2b `Sandbox` with Anona defaults, plus `live`, `ssh`,
+ * `idlePause`, preview links, public ports and `rename`. `create` and `connect` wait for capacity: while the fleet is
  * full they retry a `503` marked `Should-Retry: true` after its `Retry-After`,
  * for up to `waitForCapacityMs` (10 minutes by default, `0` turns it off).
  *
@@ -177,6 +187,87 @@ export class Sandbox extends E2BSandbox {
   ): Promise<RollbackResult> {
     const { requestTimeoutMs, ...conn } = opts ?? {};
     return rollback(new ConnectionConfig(this.resolveOpts(conn)), sandboxId, snapshotId, { requestTimeoutMs });
+  }
+
+  /**
+   * A signed link that lets anyone open `port` of this sandbox for `ttl` seconds (60 to 86400, default
+   * 3600), on every plan. On a sandbox whose ports are private, the first visit trades the link for a
+   * cookie and redirects, so open it in a browser or with a client that keeps cookies.
+   * `revokePreviewLinks()` ends it early.
+   */
+  createPreviewLink(port: number, opts?: PreviewLinkOpts): Promise<PreviewLink> {
+    return createPreviewLink(this.connectionConfig, this.sandboxId, port, opts);
+  }
+
+  /** `createPreviewLink` by sandbox ID, without connecting to the sandbox first. */
+  static createSandboxPreviewLink(
+    sandboxId: string,
+    port: number,
+    opts?: ConnectionOpts & PreviewLinkOpts,
+  ): Promise<PreviewLink> {
+    const { ttl, ...conn } = opts ?? {};
+    return createPreviewLink(new ConnectionConfig(this.resolveOpts(conn)), sandboxId, port, { ttl });
+  }
+
+  /** End every preview link and every live-view token of this sandbox, within a second. */
+  revokePreviewLinks(): Promise<void> {
+    return revokePreviewLinks(this.connectionConfig, this.sandboxId);
+  }
+
+  /** `revokePreviewLinks` by sandbox ID. */
+  static revokeSandboxPreviewLinks(sandboxId: string, opts?: ConnectionOpts): Promise<void> {
+    return revokePreviewLinks(new ConnectionConfig(this.resolveOpts(opts)), sandboxId);
+  }
+
+  /** This sandbox's sharing settings: `allowPublicTraffic` and the list of `publicPorts`. */
+  getAccess(): Promise<SandboxAccess> {
+    return getAccess(this.connectionConfig, this.sandboxId);
+  }
+
+  /** `getAccess` by sandbox ID. */
+  static getSandboxAccess(sandboxId: string, opts?: ConnectionOpts): Promise<SandboxAccess> {
+    return getAccess(new ConnectionConfig(this.resolveOpts(opts)), sandboxId);
+  }
+
+  /**
+   * Let anyone open `port` of this sandbox, with no link or token. Paid plans only: on Free it is
+   * refused with `403` `public_ports_paid_only`. Up to 64 public ports.
+   */
+  makePortPublic(port: number): Promise<SandboxAccess> {
+    return setPortPublic(this.connectionConfig, this.sandboxId, port, true);
+  }
+
+  /** `makePortPublic` by sandbox ID. */
+  static makeSandboxPortPublic(sandboxId: string, port: number, opts?: ConnectionOpts): Promise<SandboxAccess> {
+    return setPortPublic(new ConnectionConfig(this.resolveOpts(opts)), sandboxId, port, true);
+  }
+
+  /**
+   * Take `port` off this sandbox's public list. Allowed on every plan. A sandbox created with public
+   * traffic allowed (the paid-plan default) stays open on every port; check `allowPublicTraffic` in the
+   * returned settings.
+   */
+  makePortPrivate(port: number): Promise<SandboxAccess> {
+    return setPortPublic(this.connectionConfig, this.sandboxId, port, false);
+  }
+
+  /** `makePortPrivate` by sandbox ID. */
+  static makeSandboxPortPrivate(sandboxId: string, port: number, opts?: ConnectionOpts): Promise<SandboxAccess> {
+    return setPortPublic(new ConnectionConfig(this.resolveOpts(opts)), sandboxId, port, false);
+  }
+
+  /**
+   * Give this sandbox a human name: 1 to 64 letters, digits, spaces, dots, dashes or underscores,
+   * starting with a letter or digit. `""` removes the name. Resolves to the name stored. The name is
+   * the `name` metadata key; the sandbox ID stays the identifier.
+   */
+  rename(name: string): Promise<string> {
+    return rename(this.connectionConfig, this.sandboxId, name);
+  }
+
+  /** `rename` by sandbox ID. */
+  static renameSandbox(sandboxId: string, name: string, opts?: ConnectionOpts): Promise<string> {
+    return rename(new ConnectionConfig(this.resolveOpts(opts)), sandboxId, name);
   }
 
   /** Resolved connection options (for diagnostics and tests). */

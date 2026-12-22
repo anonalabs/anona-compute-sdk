@@ -21,6 +21,27 @@ const cert = await sbx.ssh.certificate(publicKeyText);
 console.log(sbx.ssh.config({ identityFile: "~/.ssh/anona_ed25519" }));
 ```
 
+Share a port and name the sandbox:
+
+```ts
+const link = await sbx.createPreviewLink(3000, { ttl: 900 });  // anyone with link.url can open port 3000 for 15 min
+await sbx.revokePreviewLinks();                                // ends every link and live-view token
+
+await sbx.makePortPublic(8080);                 // paid plans; Free answers 403 public_ports_paid_only
+console.log((await sbx.getAccess()).publicPorts);  // [8080]
+await sbx.makePortPrivate(8080);
+
+await sbx.rename("nightly-eval");               // "" removes the name
+
+// The same by sandbox ID, without connecting first:
+await Sandbox.createSandboxPreviewLink(sandboxId, 3000);
+await Sandbox.renameSandbox(sandboxId, "nightly-eval");
+```
+
+`makePortPrivate` only takes the port off the public list: a sandbox created with public traffic allowed
+(the paid-plan default) stays open on every port, which `getAccess()`'s `allowPublicTraffic` shows. The other
+static forms are `revokeSandboxPreviewLinks`, `getSandboxAccess`, `makeSandboxPortPublic` and `makeSandboxPortPrivate`.
+
 Sizes: `small` (1 vCPU, 2 GiB, 10 GiB disk), `medium` (2, 4 GiB, 20 GiB), `large` (4, 8 GiB, 40 GiB), `xl` (8, 16 GiB, 80 GiB); without one a sandbox runs at the smallest size its template allows.
 
 Capacity: when every host is full the API answers `503` with `Should-Retry: true` while it starts
@@ -29,11 +50,38 @@ between 1 and 30 s) for up to 10 minutes: `{ waitForCapacityMs, onCapacityWait }
 `configure()`, or `ANONA_COMPUTE_CAPACITY_WAIT`; `0` turns it off. Other errors, plan limits
 included, are thrown at once. On Node only (it reads the response headers from Node's diagnostics channels).
 
+Errors: a plan limit and a rate limit both can be `429`, but only one is fixed by waiting.
+
+```ts
+import { PlanLimitError, RateLimitedError, Sandbox } from "@anona-labs/compute-sdk";
+
+try {
+  await Sandbox.create("python");
+} catch (e) {
+  if (e instanceof PlanLimitError) {
+    // waiting won't help: stop something or upgrade
+    console.log(e.limitName, e.current, "of", e.limit, "on", e.plan, e.requestId);
+  } else if (e instanceof RateLimitedError) {
+    // too many requests: retry after e.retryAfter seconds
+  } else throw e;
+}
+```
+
+Both carry `errorCode`, `limitName`, `limit`, `current`, `plan`, `status`, `requestId` and
+`retryAfter` (seconds; `undefined` for a plan limit). A plan limit is `429` for
+`concurrent_sandboxes`, `concurrent_vcpu` and `concurrent_at_max_size`, and `403` for every other
+limit. Each error still extends the e2b error thrown before (`RateLimitError` for a `429`,
+`SandboxError` or `AuthenticationError` for a `403`), so existing checks keep working. On
+`Sandbox.create` and `connect` the details come from the response body, read on Node through the
+same diagnostics channels; the Anona-only calls (`live`, `ssh`, `idlePause`, `help`) always have them.
+
 Environment mapping: `ANONA_API_KEY` → `E2B_API_KEY`, `ANONA_DOMAIN` → `E2B_DOMAIN`
 (default `compute.anonalabs.com`), `ANONA_API_URL` → `E2B_API_URL`. `E2B_*` values win.
 
 Development: `pnpm --filter @anona-labs/compute-sdk test` (fake gateway), `pnpm --filter @anona-labs/compute-sdk test:it`
-(needs `GATEWAY_URL` and `GATEWAY_API_KEY`). Release: `pnpm --filter @anona-labs/compute-sdk version:tag`
+(needs `GATEWAY_URL` and `GATEWAY_API_KEY`). The tests pin the oldest supported `e2b` (2.61.0); `sdk/latest-e2b-check.sh typescript`
+from the repository root runs the type check and tests again on the newest `e2b` within the peer range, in a temporary copy
+that leaves the lockfile alone (needs network access). Release: `pnpm --filter @anona-labs/compute-sdk version:tag`
 then `pnpm --filter @anona-labs/compute-sdk pack`. Releases are published from https://github.com/anonalabs/anona-compute-sdk by its `sdk-publish` workflow.
 
 This is the library only. The `anona-compute` command-line tool is a separate npm package: `@anona-labs/anona-compute`.

@@ -40,7 +40,9 @@ export class FakeGateway {
   readonly faults: Fault[] = [];
   readonly revoked: string[] = [];
   /** endAt is null for a sandbox without a deadline, as in the gateway's table. */
-  readonly sandboxes = new Map<string, { templateID: string; endAt: Date | null }>();
+  readonly sandboxes = new Map<string, { templateID: string; endAt: Date | null; publicPorts?: number[]; name?: string }>();
+  /** The team's plan; "free" refuses public ports. */
+  plan = "pro";
   url = "";
   private server: Server;
 
@@ -80,6 +82,12 @@ export class FakeGateway {
       envdAccessToken: "envd-token",
       domain: "sbx.compute.anonalabs.com",
     };
+  }
+
+  /** GET /v1/sandboxes/{id}/access (handlers/access/access.go Settings). */
+  accessJson(id: string) {
+    const sbx = this.sandboxes.get(id)!;
+    return { sandboxID: id, allowPublicTraffic: false, publicPorts: sbx.publicPorts ?? [], idlePauseMinutes: 0 };
   }
 
   /** The end_at the gateway records for a timeout set now (longrun.go deadline). */
@@ -124,7 +132,7 @@ export class FakeGateway {
     for (const [k, v] of Object.entries(req.headers)) headers[k] = String(v);
     this.requests.push({ method: req.method ?? "", path, headers, body });
 
-    if (req.method !== "POST" && req.method !== "GET" && req.method !== "DELETE") return this.send(res, 405, { code: 405, message: "method not allowed" });
+    if (req.method !== "POST" && req.method !== "GET" && req.method !== "DELETE" && req.method !== "PUT") return this.send(res, 405, { code: 405, message: "method not allowed" });
     if (headers["x-api-key"] !== API_KEY) return this.send(res, 401, { code: 401, message: "Invalid API key" });
 
     const parts = path.replace(/^\/+/, "").split("/");
@@ -133,6 +141,44 @@ export class FakeGateway {
       const id = decodeURIComponent(parts[1] ?? "");
       if (parts[0] === "templates" && parts.length === 2 && this.snapshots.delete(id)) return this.send(res, 204);
       return this.send(res, 404, { code: 404, message: "template or snapshot not found" });
+    }
+    if (parts[0] === "v1" && parts[1] === "sandboxes" && (req.method === "PUT" || (req.method === "GET" && parts[3] === "access"))) {
+      // handlers/access: access settings, public ports and rename.
+      const id = decodeURIComponent(parts[2] ?? "");
+      const sbx = this.sandboxes.get(id);
+      if (!sbx) return this.send(res, 404, { code: 404, message: `sandbox "${id}" not found` });
+      if (req.method === "GET" && parts.length === 4) return this.send(res, 200, this.accessJson(id));
+      if (parts[3] === "ports" && parts.length === 5) {
+        const port = Number(parts[4]);
+        if (typeof body?.public !== "boolean") return this.send(res, 400, { code: 400, message: 'body must be {"public": true|false}' });
+        const ports = new Set(sbx.publicPorts ?? []);
+        if (body.public) {
+          if (this.plan === "free") {
+            return this.send(
+              res,
+              403,
+              { code: 403, error_code: "public_ports_paid_only", plan: "free", message: "on the Free plan every port of a sandbox stays private" },
+              { "Should-Retry": "false" },
+            );
+          }
+          ports.add(port);
+        } else ports.delete(port);
+        sbx.publicPorts = [...ports].sort((a, b) => a - b);
+        return this.send(res, 200, this.accessJson(id));
+      }
+      if (parts[3] === "name" && parts.length === 4) {
+        if (typeof body?.name !== "string") return this.send(res, 400, { code: 400, message: 'body must be {"name": "..."}' });
+        const name = body.name.trim();
+        if (name.length > 64 || (name !== "" && !/^[\p{L}\p{N}]/u.test(name))) {
+          return this.send(res, 400, {
+            code: 400,
+            message: "name must be 1 to 64 letters, digits, spaces, dots, dashes or underscores, starting with a letter or digit",
+          });
+        }
+        sbx.name = name;
+        return this.send(res, 200, { sandboxID: id, name });
+      }
+      return this.send(res, 404, { code: 404, message: "not found" });
     }
     if (req.method === "GET" && path.split("?")[0] === "/snapshots") {
       return this.send(res, 200, [...this.snapshots.keys()].map((id) => this.snapshotJson(id)));
@@ -243,6 +289,22 @@ export class FakeGateway {
           expiresAt: new Date((now + ttl) * 1000).toISOString(),
           embedUrl: `https://stream.compute.anonalabs.com/embed/v1/${id}?mode=${channels[0]}#t=${token}`,
         });
+      }
+      if (action === "preview-links") {
+        // handlers/access mint: 201, platform ports refused.
+        const port = Number(body?.port);
+        const ttl = Number(body?.ttlSeconds ?? 3600);
+        if (port === 49983 || port === 49800) return this.send(res, 400, { code: 400, message: `port ${port} belongs to the platform` });
+        return this.send(res, 201, {
+          url: `https://${port}-${id}.sbx.compute.anonalabs.com/?anona_sig=sig&anona_exp=1`,
+          sandboxID: id,
+          port,
+          expiresAt: new Date(Date.now() + ttl * 1000).toISOString().replace(/\.\d+Z$/, "Z"),
+        });
+      }
+      if (action === "preview-links:revoke-all") {
+        this.revoked.push(id);
+        return this.send(res, 204);
       }
       if (action === "viewer-tokens:revoke-all") {
         this.revoked.push(id);

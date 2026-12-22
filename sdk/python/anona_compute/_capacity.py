@@ -16,8 +16,10 @@ is raised at once.
 The E2B SDK's exceptions carry neither the response headers nor the body's
 ``error_code``, so ``install()`` wraps the function that builds them,
 ``e2b.sandbox_sync.sandbox_api.handle_api_exception``, to attach what the
-response said. The wrapper returns the same exception it always did; when it
-cannot be installed the wait is off and errors are raised as before.
+response said. The wrapper returns the same exception it always did, except
+that a plan limit or a rate limit comes back as a subclass of it from
+``anona_compute.errors``; when it cannot be installed the wait is off and
+errors are raised as before.
 """
 
 from __future__ import annotations
@@ -30,6 +32,8 @@ import re
 import time
 from dataclasses import dataclass
 from typing import Any, Callable, Mapping, Optional, TypeVar
+
+from anona_compute import errors
 
 DEFAULT_WAIT_FOR_CAPACITY = 600.0
 """Seconds a create or connect keeps retrying by default: long enough for a
@@ -177,13 +181,27 @@ def refusal_of(err: BaseException) -> Optional[Refusal]:
 
 
 def install() -> bool:
-    """Wrap the E2B SDK's API-error builder so the exception it returns carries
-    the response's ``Refusal``. Idempotent; returns whether it is in place."""
+    """Wrap the E2B SDK's API-error builder, in its sync and async sandbox
+    modules, so the exception it returns carries the response's ``Refusal``
+    and a plan limit or rate limit comes back as the typed error from
+    ``anona_compute.errors`` (a subclass of what it returned before).
+    Idempotent; returns whether the sync wrapper is in place."""
     try:
         from e2b.sandbox_sync import sandbox_api
     except ImportError:  # pragma: no cover - an E2B SDK without the module
         return False
-    original = getattr(sandbox_api, "handle_api_exception", None)
+    ok = _wrap(sandbox_api)
+    try:
+        from e2b.sandbox_async import sandbox_api as async_sandbox_api
+    except ImportError:  # pragma: no cover
+        pass
+    else:
+        _wrap(async_sandbox_api)
+    return ok
+
+
+def _wrap(module: Any) -> bool:
+    original = getattr(module, "handle_api_exception", None)
     if original is None:
         return False
     if getattr(original, "_anona_wrapped", False):
@@ -192,13 +210,17 @@ def install() -> bool:
     def handle_api_exception(e: Any, *args: Any, **kwargs: Any) -> Any:
         err = original(e, *args, **kwargs)
         try:
+            err = errors.upgrade_from_response(err, e)
+        except Exception:  # never let the typing change what is raised
+            pass
+        try:
             setattr(err, _ATTR, refusal_from_response(e))
         except Exception:  # never let the annotation change what is raised
             pass
         return err
 
     handle_api_exception._anona_wrapped = True  # type: ignore[attr-defined]
-    sandbox_api.handle_api_exception = handle_api_exception
+    module.handle_api_exception = handle_api_exception
     return True
 
 

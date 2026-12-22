@@ -8,7 +8,7 @@ export E2B_DOMAIN=compute.anonalabs.com
 export E2B_API_KEY=ac_...          # an API key from https://compute.anonalabs.com
 ```
 
-This package adds sandbox sizes, live view tokens and SSH certificates.
+This package adds sandbox sizes, live view tokens, SSH certificates, preview links, public ports and rename.
 
 ```sh
 pip install anona-compute
@@ -29,6 +29,29 @@ cert.write("~/.ssh/anona_ed25519-cert.pub")
 print(sbx.ssh.config(identity_file="~/.ssh/anona_ed25519"))
 ```
 
+Share a port and name the sandbox:
+
+```python
+link = sbx.create_preview_link(3000, ttl=900)   # anyone with link.url can open port 3000 for 15 min
+print(link.url, link.expires_at)
+sbx.revoke_preview_links()                      # ends every link and live-view token
+
+sbx.make_port_public(8080)                      # paid plans; Free answers 403 public_ports_paid_only
+print(sbx.get_access().public_ports)            # (8080,)
+sbx.make_port_private(8080)
+
+sbx.rename("nightly-eval")                      # "" removes the name
+
+# The same by sandbox ID, without connecting first:
+anona_compute.Sandbox.create_sandbox_preview_link(sandbox_id, 3000)
+anona_compute.Sandbox.rename_sandbox(sandbox_id, "nightly-eval")
+```
+
+`make_port_private` only takes the port off the public list: a sandbox created with public traffic
+allowed (the paid-plan default) stays open on every port, which `get_access().allow_public_traffic` shows.
+The other class forms are `revoke_sandbox_preview_links`, `get_sandbox_access`,
+`make_sandbox_port_public` and `make_sandbox_port_private`.
+
 Environment mapping: `ANONA_API_KEY` → `E2B_API_KEY`, `ANONA_DOMAIN` → `E2B_DOMAIN`
 (default `compute.anonalabs.com`), `ANONA_API_URL` → `E2B_API_URL` (deprecated by E2B, fallback only).
 `E2B_*` values always win.
@@ -41,6 +64,25 @@ When every host is full the API answers `503` with `Should-Retry: true` while it
 or in `configure()`, or `ANONA_COMPUTE_CAPACITY_WAIT`; `0` turns it off. Each wait is logged at
 `INFO` on the `anona_compute` logger. Other errors, plan limits included, are raised at once.
 
+Errors: a plan limit and a rate limit both can be `429`, but only one is fixed by waiting.
+
+```python
+from anona_compute import PlanLimitError, RateLimitedError
+
+try:
+    sbx = anona_compute.Sandbox.create("python")
+except PlanLimitError as e:     # waiting won't help: stop something or upgrade
+    print(e.limit_name, e.current, "of", e.limit, "on", e.plan, e.request_id)
+except RateLimitedError as e:   # too many requests: retry after e.retry_after seconds
+    time.sleep(e.retry_after or 1)
+```
+
+Both carry `error_code`, `limit_name`, `limit`, `current`, `plan`, `status`, `request_id` and
+`retry_after` (`None` for a plan limit). A plan limit is `429` for `concurrent_sandboxes`,
+`concurrent_vcpu` and `concurrent_at_max_size`, and `403` for every other limit. Each error still
+subclasses the E2B exception raised before (`RateLimitException` for a `429`, `SandboxException`
+or `AuthenticationException` for a `403`), so existing handlers keep working.
+
 Install the desktop extra with `pip install "anona-compute[desktop]"`.
 
 This is the Python library only. The `anona-compute` command-line tool is a separate npm package: `npm install -g @anona-labs/anona-compute`.
@@ -52,5 +94,9 @@ uv venv -p 3.12 .venv && uv pip install -p .venv/bin/python -e ".[test]"
 .venv/bin/python -m pytest -q          # fake gateway, no network
 GATEWAY_URL=... GATEWAY_API_KEY=... .venv/bin/python -m pytest -m gateway
 ```
+
+The usual run pins the oldest supported `e2b` (2.61.0). To run the same tests against the newest
+`e2b` and `e2b-desktop` that `pyproject.toml` allows, resolved from PyPI at run time, run
+`sdk/latest-e2b-check.sh python` from the repository root (needs uv and network access).
 
 The version comes from the git tag `sdk-v<version>` (hatch-vcs); untagged builds get a `0.0.1.devN+g<sha>` development version.

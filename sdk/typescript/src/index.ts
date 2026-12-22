@@ -3,9 +3,21 @@
  *
  * The stock `e2b` package already works with `E2B_DOMAIN=compute.anonalabs.com`
  * and `E2B_API_KEY`. This package adds `configure()`, a `Sandbox` subclass that
- * defaults to the Anona domain, live view tokens, SSH certificates and idle pause,
+ * defaults to the Anona domain, live view tokens, SSH certificates, idle pause,
+ * preview links, public ports and rename,
  * and waits for capacity on `create` and `connect` while the fleet is full.
+ * A plan limit (`PlanLimitError`, waiting does not clear it) is told apart
+ * from a rate limit (`RateLimitedError`, retry after `retryAfter` seconds).
  */
+export {
+  DEFAULT_PREVIEW_TTL,
+  MAX_PREVIEW_TTL,
+  MIN_PREVIEW_TTL,
+  RESERVED_PORTS,
+  type PreviewLink,
+  type PreviewLinkOpts,
+  type SandboxAccess,
+} from "./access.js";
 export {
   CAPACITY_WAIT_ENV,
   DEFAULT_WAIT_FOR_CAPACITY_MS,
@@ -23,6 +35,16 @@ export {
   configure,
   type ConfigureOpts,
 } from "./config.js";
+export {
+  PLAN_LIMIT_EXCEEDED,
+  PlanLimitAuthenticationError,
+  PlanLimitError,
+  PlanLimitRateLimitError,
+  PlanLimitSandboxError,
+  RATE_LIMITED,
+  RateLimitedError,
+  type LimitErrorDetails,
+} from "./errors.js";
 export {
   Help,
   askForHelp,

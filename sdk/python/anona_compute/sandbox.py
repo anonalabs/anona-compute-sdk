@@ -10,6 +10,7 @@ from e2b.connection_config import ApiParams
 from anona_compute._capacity import OnCapacityWait
 from anona_compute._config import DEFAULT_DOMAIN, compute_key
 from anona_compute._extras import HelpRollbackMixin
+from anona_compute.access import AccessMixin
 from anona_compute._wait import CapacityWaitMixin
 from anona_compute.idle import IdlePause
 from anona_compute.live import Live
@@ -60,9 +61,9 @@ def anona_defaults() -> ApiParams:
     return params
 
 
-class Sandbox(CapacityWaitMixin, HelpRollbackMixin):
-    """Every ``e2b.Sandbox`` method works unchanged; ``live``, ``ssh`` and ``idle_pause`` are added,
-    and ``create`` and ``connect`` wait for capacity when the fleet is full."""
+class Sandbox(CapacityWaitMixin, HelpRollbackMixin, AccessMixin):
+    """Every ``e2b.Sandbox`` method works unchanged; ``live``, ``ssh`` and ``idle_pause`` are added, as are
+    preview links, public ports and ``rename`` (``anona_compute.access``), and ``create`` and ``connect`` wait for capacity when the fleet is full."""
 
     @classmethod
     def _resolve_api_params(cls, **opts: Unpack[ApiParams]) -> ApiParams:
