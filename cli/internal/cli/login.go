@@ -34,7 +34,7 @@ func newSandboxCmd(a *app) *cobra.Command {
 		RunE:    func(cmd *cobra.Command, args []string) error { return cmd.Help() },
 	}
 	c.AddCommand(newCreateCmd(a), newListCmd(a), newInfoCmd(a), newKillCmd(a), newPauseCmd(a),
-		newResumeCmd(a), newTimeoutCmd(a), newRenameCmd(a), newForkCmd(a), newExecCmd(a), newOutputCmd(a), newPsCmd(a), newLogsCmd(a))
+		newResumeCmd(a), newTimeoutCmd(a), newRenameCmd(a), newForkCmd(a), newExecCmd(a), newOutputCmd(a), newPsCmd(a), newLogsCmd(a), newMetricsCmd(a))
 	return c
 }
 

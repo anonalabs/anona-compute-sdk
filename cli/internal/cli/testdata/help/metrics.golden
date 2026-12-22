@@ -1,0 +1,33 @@
+Show a sandbox's recent resource use (GET /sandboxes/{id}/metrics), oldest first.
+
+Each row is one sample taken from inside the sandbox: CPU use as a percentage
+of its vCPUs, memory in use (with the page cache in brackets) against its total,
+and disk in use against its total. Anona Compute keeps only the samples it read
+recently, so a sandbox nobody has looked at lately shows one row, the current
+one.
+
+--since limits the rows to the last duration (10m, 1h). --start and --end take
+an RFC 3339 time or Unix seconds, and cannot be combined with --since.
+
+Usage:
+  anona-compute metrics SANDBOX_ID [flags]
+
+Examples:
+  anona-compute metrics sbx_123
+  anona-compute metrics sbx_123 --since 15m
+  anona-compute metrics sbx_123 --json
+
+Flags:
+      --end string     only samples at or before this time (RFC 3339 or Unix seconds)
+  -h, --help           help for metrics
+      --since string   only samples from the last duration (e.g. 10m, 1h)
+      --start string   only samples at or after this time (RFC 3339 or Unix seconds)
+
+Global Flags:
+      --api-key string             API key (env ANONA_COMPUTE_API_KEY, ANONA_API_KEY, E2B_API_KEY)
+      --api-url string             API URL (env ANONA_COMPUTE_API_URL, E2B_API_URL; default https://api.<E2B_DOMAIN>)
+      --json                       JSON output on stdout (same as -o json)
+  -o, --output string              output format: text or json (default "text")
+      --profile string             config profile to use (env ANONA_COMPUTE_PROFILE; default "default")
+      --request-timeout duration   timeout for each non-streaming request, 0 = none (create, pause, resume and fork: 3m0s unless set; streams and uploads are never cut off) (default 1m0s)
+  -v, --verbose                    verbose output on stderr

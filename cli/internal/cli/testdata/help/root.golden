@@ -57,6 +57,7 @@ Available Commands:
   logout       Sign out: revoke the CLI session on the dashboard and remove local credentials
   logs         Show sandbox logs
   mcp          Run an MCP server so AI agents can use Anona Compute
+  metrics      Show a sandbox's CPU, memory and disk use
   network      Show or change a running sandbox's network policy
   output       Print the output of a command started with exec --background
   pause        Pause a sandbox

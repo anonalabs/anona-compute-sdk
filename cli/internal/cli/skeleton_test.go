@@ -13,7 +13,7 @@ func TestHelpGolden(t *testing.T) {
 	cmds := [][]string{
 		{}, {"version"}, {"config"}, {"config", "get"}, {"config", "set"}, {"config", "list"},
 		{"login"}, {"logout"}, {"create"}, {"list"}, {"info"}, {"delete"}, {"kill"}, {"pause"}, {"resume"},
-		{"timeout"}, {"rename"}, {"fork"}, {"exec"}, {"run"}, {"logs"},
+		{"timeout"}, {"rename"}, {"fork"}, {"exec"}, {"run"}, {"logs"}, {"metrics"},
 		{"whoami"}, {"keys"}, {"connect"}, {"ssh"}, {"scp"}, {"view"}, {"desktop"}, {"template"}, {"template", "build"},
 		{"limits"}, {"push"}, {"recover"}, {"rollback"}, {"mcp"}, {"sandbox"}, {"doctor"}, {"output"}, {"ps"}, {"usage"}, {"preview"}, {"network"},
 		{"integrations"}, {"integrations", "tailscale"}, {"integrations", "tailscale", "show"}, {"integrations", "tailscale", "connect"}, {"integrations", "tailscale", "ssh"}, {"integrations", "tailscale", "disconnect"},

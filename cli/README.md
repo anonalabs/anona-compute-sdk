@@ -198,9 +198,12 @@ Tools:
 |---|---|
 | `whoami` | user, organization and role (or the masked API key) |
 | `list_sandboxes`, `get_sandbox` | name, state, template, size, end time (absent = no limit), metadata; `list_sandboxes` takes `limit` (1-100) and `cursor`, and returns `next_cursor` while there are more |
-| `list_templates` | the organization's own templates: names, build status, CPU and memory |
+| `list_templates` | the built-in templates (`builtin: true`) and the organization's own: names, build status, CPU and memory |
 | `create_sandbox` | template, `size` (small, medium, large, xl), `timeout_seconds` (`-1` = no limit), `internet` on/off, metadata, env vars, `auto_pause`, `idle_pause_minutes`, `tailscale` |
 | `kill_sandbox`, `pause_sandbox`, `resume_sandbox`, `extend_sandbox` | lifecycle; extend takes `-1` for no limit |
+| `fork_sandbox` | `count` (1-20) new billed sandboxes from a checkpoint of a running one; one entry per fork, a sandbox or an error |
+| `snapshot_sandbox`, `list_snapshots` | named snapshot of a running sandbox (it keeps running); list the team's, or one sandbox's |
+| `rollback_sandbox` | return a running sandbox to one of its snapshots (replaces its current state) |
 | `run_command` | runs `bash -l -c`, returns stdout, stderr, exit code; `timeout_seconds` (default 60) |
 | `start_process`, `read_process_output`, `kill_process` | background processes; output read by offset, optional wait |
 | `read_file`, `write_file`, `list_files` | text or base64 content, directory listings |

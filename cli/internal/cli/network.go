@@ -32,6 +32,11 @@ them. The one exception is the internet setting: without --internet or
 document (allowOut, denyOut, allow_internet_access, rules) and cannot be
 combined with the other flags.
 
+Before it sends an update, the command reads the current policy and prints a
+warning on stderr naming any allow-out, deny-out or rule entries the update
+will remove. The warning does not stop the update and does not change stdout,
+--json or the exit code.
+
 Opening the network wider than it is now (internet on, a new allowed host, a
 dropped deny entry) needs an API key with the sandboxes:network scope, or a
 dashboard login; narrowing needs only access to the sandbox. A team that has
@@ -66,6 +71,7 @@ made its network settings a ceiling also refuses a policy past them.`,
 				printNetwork(a, n)
 				return nil
 			}
+			a.warnNetworkDrops(cl, id, body)
 			ws, err := cl.UpdateNetwork(a.ctx, id, body)
 			if err != nil {
 				return explainNetworkError(err)
@@ -149,14 +155,7 @@ func printNetwork(a *app, n *api.EffectiveNetwork) {
 	a.printf("deny-out:  %s\n", listOrNone(p.DenyOut))
 	var hosts []string
 	for _, r := range p.Rules {
-		h := r.Match.Host
-		if h == "" {
-			h = r.Match.SNI
-		}
-		if h == "" {
-			h = r.Name
-		}
-		hosts = append(hosts, h)
+		hosts = append(hosts, ruleLabel(r))
 	}
 	a.printf("rules:     %s\n", listOrNone(hosts))
 	a.printf("source:    %s (%s plan)\n", n.Source, n.Tier)
@@ -167,4 +166,69 @@ func listOrNone(s []string) string {
 		return "none"
 	}
 	return strings.Join(s, ", ")
+}
+
+func ruleLabel(r api.NetworkRule) string {
+	h := r.Match.Host
+	if h == "" {
+		h = r.Match.SNI
+	}
+	if h == "" {
+		h = r.Name
+	}
+	return h
+}
+
+// warnNetworkDrops tells the user, on stderr, which current settings the
+// update will remove, since an update replaces the whole policy. If the
+// current policy cannot be read it says only that the policy is replaced. It
+// never fails the command.
+func (a *app) warnNetworkDrops(cl *api.Client, id string, body json.RawMessage) {
+	cur, err := cl.Network(a.ctx, id)
+	if err != nil {
+		fmt.Fprintln(a.stderr, "anona-compute: warning: this replaces the sandbox's whole network policy; settings you do not pass are removed")
+		return
+	}
+	var next struct {
+		AllowOut []string          `json:"allowOut"`
+		DenyOut  []string          `json:"denyOut"`
+		Rules    []api.NetworkRule `json:"rules"`
+	}
+	_ = json.Unmarshal(body, &next)
+	var rules []string
+	for _, r := range next.Rules {
+		rules = append(rules, ruleLabel(r))
+	}
+	var curRules []string
+	for _, r := range cur.Policy.Rules {
+		curRules = append(curRules, ruleLabel(r))
+	}
+	var parts []string
+	if d := missingFrom(cur.Policy.AllowOut, next.AllowOut); len(d) > 0 {
+		parts = append(parts, fmt.Sprintf("allowOut [%s]", strings.Join(d, ", ")))
+	}
+	if d := missingFrom(cur.Policy.DenyOut, next.DenyOut); len(d) > 0 {
+		parts = append(parts, fmt.Sprintf("denyOut [%s]", strings.Join(d, ", ")))
+	}
+	if d := missingFrom(curRules, rules); len(d) > 0 {
+		parts = append(parts, fmt.Sprintf("rules [%s]", strings.Join(d, ", ")))
+	}
+	if len(parts) > 0 {
+		fmt.Fprintf(a.stderr, "anona-compute: warning: %s will be removed (an update replaces the whole policy)\n", strings.Join(parts, "; "))
+	}
+}
+
+// missingFrom returns the entries of have that are not in keep.
+func missingFrom(have, keep []string) []string {
+	in := make(map[string]bool, len(keep))
+	for _, k := range keep {
+		in[k] = true
+	}
+	var out []string
+	for _, h := range have {
+		if !in[h] {
+			out = append(out, h)
+		}
+	}
+	return out
 }

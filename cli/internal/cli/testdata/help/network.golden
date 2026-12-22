@@ -14,6 +14,11 @@ them. The one exception is the internet setting: without --internet or
 document (allowOut, denyOut, allow_internet_access, rules) and cannot be
 combined with the other flags.
 
+Before it sends an update, the command reads the current policy and prints a
+warning on stderr naming any allow-out, deny-out or rule entries the update
+will remove. The warning does not stop the update and does not change stdout,
+--json or the exit code.
+
 Opening the network wider than it is now (internet on, a new allowed host, a
 dropped deny entry) needs an API key with the sandboxes:network scope, or a
 dashboard login; narrowing needs only access to the sandbox. A team that has

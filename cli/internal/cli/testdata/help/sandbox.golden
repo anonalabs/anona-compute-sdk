@@ -15,6 +15,7 @@ Available Commands:
   info        Show one sandbox
   list        List sandboxes
   logs        Show sandbox logs
+  metrics     Show a sandbox's CPU, memory and disk use
   output      Print the output of a command started with exec --background
   pause       Pause a sandbox
   ps          List the processes running in a sandbox

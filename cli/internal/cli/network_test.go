@@ -109,3 +109,98 @@ func TestNetworkExplainsReachRefusals(t *testing.T) {
 		}
 	}
 }
+
+// netServer answers GET .../network/effective with policy and counts PUTs.
+func netServer(t *testing.T, policy map[string]any, getStatus int) (*httptest.Server, *int) {
+	t.Helper()
+	puts := new(int)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/network/effective"):
+			if getStatus != http.StatusOK {
+				w.WriteHeader(getStatus)
+				_ = json.NewEncoder(w).Encode(map[string]any{"code": getStatus, "message": "no"})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"sandboxID": "isb", "source": "sandbox", "tier": "free", "policy": policy})
+		case r.Method == http.MethodPut:
+			*puts++
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return srv, puts
+}
+
+func TestNetworkWarnsAboutDroppedSettings(t *testing.T) {
+	srv, puts := netServer(t, map[string]any{
+		"allowInternetAccess": true,
+		"allowOut":            []string{"1.2.3.4", "pypi.org"},
+		"denyOut":             []string{"10.0.0.0/8"},
+		"rules":               []map[string]any{{"name": "vault", "match": map[string]any{"host": "api.example.com"}}},
+	}, http.StatusOK)
+	e := newEnv(t)
+	e.extra["ANONA_COMPUTE_API_URL"] = srv.URL
+	r := e.must("network", "isb", "--allow-out", "pypi.org")
+	for _, want := range []string{"allowOut [1.2.3.4]", "denyOut [10.0.0.0/8]", "rules [api.example.com]", "will be removed"} {
+		if !strings.Contains(r.stderr, want) {
+			t.Errorf("stderr missing %q: %q", want, r.stderr)
+		}
+	}
+	if strings.Contains(r.stderr, "[pypi.org") || strings.Contains(r.stderr, ", pypi.org") {
+		t.Errorf("kept entry named as dropped: %q", r.stderr)
+	}
+	if r.stdout != "network policy of isb updated\n" || *puts != 1 {
+		t.Errorf("stdout %q puts %d", r.stdout, *puts)
+	}
+	j := e.must("network", "isb", "--allow-out", "pypi.org", "--json")
+	if !strings.Contains(j.stderr, "will be removed") {
+		t.Errorf("json stderr: %q", j.stderr)
+	}
+	if got := jsonLines(t, j.stdout); len(got) != 1 || got[0]["status"] != "updated" {
+		t.Errorf("json stdout: %q", j.stdout)
+	}
+}
+
+func TestNetworkNoWarningWhenNothingDropped(t *testing.T) {
+	srv, _ := netServer(t, map[string]any{
+		"allowInternetAccess": true,
+		"allowOut":            []string{"pypi.org"},
+		"denyOut":             []string{"10.0.0.0/8"},
+	}, http.StatusOK)
+	e := newEnv(t)
+	e.extra["ANONA_COMPUTE_API_URL"] = srv.URL
+	r := e.must("network", "isb", "--allow-out", "pypi.org", "--allow-out", "new.org", "--deny-out", "10.0.0.0/8")
+	if strings.Contains(r.stderr, "warning") {
+		t.Errorf("unexpected warning: %q", r.stderr)
+	}
+	if r.stdout != "network policy of isb updated\n" {
+		t.Errorf("stdout %q", r.stdout)
+	}
+}
+
+func TestNetworkWarnsWithNetworkFile(t *testing.T) {
+	srv, _ := netServer(t, map[string]any{"allowOut": []string{"a.com", "b.com"}}, http.StatusOK)
+	e := newEnv(t)
+	e.extra["ANONA_COMPUTE_API_URL"] = srv.URL
+	r := e.runIn(`{"allowOut":["b.com"]}`, "network", "isb", "--network-file", "-")
+	if r.code != 0 || !strings.Contains(r.stderr, "allowOut [a.com]") {
+		t.Errorf("exit %d stderr %q", r.code, r.stderr)
+	}
+}
+
+func TestNetworkNoticeWhenCurrentPolicyUnreadable(t *testing.T) {
+	srv, puts := netServer(t, nil, http.StatusInternalServerError)
+	e := newEnv(t)
+	e.extra["ANONA_COMPUTE_API_URL"] = srv.URL
+	r := e.run("network", "isb", "--allow-out", "pypi.org")
+	if r.code != 0 || *puts != 1 || !strings.Contains(r.stderr, "replaces the sandbox's whole network policy") {
+		t.Errorf("exit %d puts %d stderr %q", r.code, *puts, r.stderr)
+	}
+	if r.stdout != "network policy of isb updated\n" {
+		t.Errorf("stdout %q", r.stdout)
+	}
+}

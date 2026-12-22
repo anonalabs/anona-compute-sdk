@@ -405,6 +405,7 @@ JSON output:
 		newOutputCmd(a),
 		newPsCmd(a),
 		newLogsCmd(a),
+		newMetricsCmd(a),
 		newConnectCmd(a),
 		newSSHCmd(a),
 		newSCPCmd(a),
