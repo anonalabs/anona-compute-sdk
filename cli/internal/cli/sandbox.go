@@ -196,6 +196,7 @@ type createOpts struct {
 	template   string
 	timeout    string
 	envs       []string
+	envFiles   []string
 	metadata   []string
 	name       string
 	noInternet bool
@@ -231,6 +232,7 @@ func (o *createOpts) register(c *cobra.Command) {
 	f.BoolVar(&o.tailscale, "tailscale", false, "join the sandbox to your tailnet (connect Tailscale first: anona-compute integrations tailscale connect)")
 	f.StringVar(&o.timeout, "timeout", "300s", "sandbox lifetime before it is deleted or paused (e.g. 300s, 1h), or \"never\" for no time limit")
 	f.StringArrayVarP(&o.envs, "env", "e", nil, "environment variable KEY=VALUE for the sandbox (repeatable)")
+	f.StringArrayVar(&o.envFiles, "env-file", nil, "read environment variables from a dotenv-style file: KEY=VALUE lines, # comments, optional export, quoted values (repeatable, later files win; --env wins over files)")
 	f.StringArrayVar(&o.metadata, "metadata", nil, "metadata KEY=VALUE (repeatable)")
 	f.StringVar(&o.name, "name", "", "a name for the sandbox, shown beside its ID (stored as metadata name=NAME; the ID stays the identifier)")
 	f.BoolVar(&o.noInternet, "no-internet", false, "create the sandbox without internet access")
@@ -281,7 +283,7 @@ func (o *createOpts) request(defaultTemplate string) (api.NewSandboxV2, error) {
 		}
 	}
 	req.Timeout = &secs
-	if req.EnvVars, err = parseKV(o.envs, "--env"); err != nil {
+	if req.EnvVars, err = mergeEnv(o.envFiles, o.envs); err != nil {
 		return req, err
 	}
 	if req.Metadata, err = parseKV(o.metadata, "--metadata"); err != nil {

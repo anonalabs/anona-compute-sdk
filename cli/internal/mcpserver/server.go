@@ -159,8 +159,13 @@ func (s *server) register(srv *mcp.Server) {
 		}),
 	}, s.liveView)
 	addTool(srv, &mcp.Tool{
+		Name:        "list_snapshots",
+		Description: "List the team's named snapshots, snapshot_id, names, the sandbox it was taken of, status (uploading, ready or lost), size and creation time. Pass sandbox_id to see only the snapshots taken of one sandbox. Use it to find a snapshot_id or name for rollback_sandbox. Changes nothing.",
+		Annotations: annotate(readOnly, "List snapshots"),
+	}, s.listSnapshots)
+	addTool(srv, &mcp.Tool{
 		Name:        "list_templates",
-		Description: "List the organization's own templates (built with `anona-compute template build` or the E2B SDK's Template.build): name, template ID, build status (ready, building, waiting or error), CPU and memory. Pass a template name to create_sandbox to start a sandbox from it; the platform templates base, python, node, code-interpreter, desktop, agent-desktop, android and android-headless are always available and are not listed.",
+		Description: "List the templates a sandbox can start from: the platform's built-in templates (base, python, node, code-interpreter, desktop and the other standard ones; builtin is true) and the organization's own (built with `anona-compute template build` or the E2B SDK's Template.build; builtin is false): name, template ID, build status (ready, building, waiting or error), CPU and memory. Pass a template name to create_sandbox to start a sandbox from it.",
 		Annotations: annotate(readOnly, "List templates"),
 	}, s.listTemplates)
 	addTool(srv, &mcp.Tool{
@@ -292,6 +297,34 @@ func (s *server) registerWrite(srv *mcp.Server) {
 		InputSchema: schema[extendIn](func(p map[string]*jsonschema.Schema) { p["timeout_seconds"].Minimum = fptr(-1) }),
 	}, s.extendSandbox)
 	addTool(srv, &mcp.Tool{
+		Name: "fork_sandbox",
+		Description: "Fork a running sandbox: checkpoint it with its memory and start count new sandboxes from that checkpoint (default 1, at most 20). Each fork continues from the same running state in its own sandbox. " +
+			"This starts new billed sandboxes: every fork costs like a created sandbox until it ends or you kill it, and each one counts against the plan's sandbox limits. The source keeps running. " +
+			"timeout_seconds is each fork's lifetime (default 300; -1 for no time limit). " +
+			"The result has one entry per fork, and an entry is either a sandbox (sandbox_id) or an error, so a fork can partly succeed: check failed and each entry's error. The call is not retried once sent; if the answer is lost, run list_sandboxes before forking again.",
+		Annotations: annotate(additive, "Fork sandbox"),
+		InputSchema: schema[forkIn](func(p map[string]*jsonschema.Schema) {
+			p["count"].Minimum, p["count"].Maximum = fptr(1), fptr(20)
+			p["timeout_seconds"].Minimum = fptr(-1)
+		}),
+	}, s.forkSandbox)
+	addTool(srv, &mcp.Tool{
+		Name: "snapshot_sandbox",
+		Description: "Take a snapshot of a running sandbox: its memory and disk are saved and it keeps running. The snapshot outlives the sandbox and appears in list_snapshots; rollback_sandbox returns this sandbox to it. " +
+			"Snapshots count against the plan's paused-sandbox limit together with paused sandboxes, and their storage is billed like a paused sandbox's. On the Free plan a snapshot is kept 14 days; on paid plans until deleted. " +
+			"name is optional and can be used in place of the snapshot ID. Snapshot names are team-wide: taking a snapshot under a name that is already in use moves the name to the new snapshot and DELETES the earlier snapshot of that name, which cannot be undone, so run list_snapshots first and pick an unused name unless replacing is the intent. " +
+			"The call is not retried once sent; if the answer is lost, run list_snapshots before taking another. A status of uploading means the snapshot is not yet complete.",
+		Annotations: annotate(destructive, "Snapshot sandbox"),
+	}, s.snapshotSandbox)
+	addTool(srv, &mcp.Tool{
+		Name: "rollback_sandbox",
+		Description: "Roll a running sandbox back to a snapshot taken of it (snapshot_sandbox; find IDs and names with list_snapshots). This REPLACES the sandbox's current state: files written after the snapshot are gone, and the processes running now are replaced by those running then. " +
+			"The sandbox keeps its ID, address and deadline. Commands and processes you started through this server (start_process) are disconnected; start them again afterwards. " +
+			"The state from just before the rollback is saved first; if the rollback fails partway the error names that save as a snapshot, and it is deleted when the rollback succeeds. " +
+			"Only a running sandbox, and only one of its own snapshots, can be rolled back. To use another sandbox's snapshot, create a new sandbox from it instead.",
+		Annotations: annotate(destructive, "Roll back sandbox"),
+	}, s.rollbackSandbox)
+	addTool(srv, &mcp.Tool{
 		Name: "run_command",
 		Description: "Run a shell command in a running sandbox and wait for it to finish (bash -l -c <command>). Returns stdout, stderr and the exit code. " +
 			"The command is stopped after timeout_seconds (default 60, max 3600) and timed_out is set. For servers or long jobs use start_process instead. Output over 256 KiB per stream keeps only the end.",
@@ -405,14 +438,16 @@ type listOut struct {
 }
 
 type templateOut struct {
-	TemplateID string   `json:"template_id"`
-	Names      []string `json:"names" jsonschema:"names to pass as create_sandbox's template"`
-	Status     string   `json:"status" jsonschema:"newest build: ready, building, waiting or error"`
-	Phase      string   `json:"phase,omitempty" jsonschema:"newest build's pipeline step (queued, building, pushing, registering, ready, failed)"`
-	CPUCount   int      `json:"cpu_count"`
-	MemoryMB   int      `json:"memory_mb"`
-	Builds     int      `json:"builds"`
-	UpdatedAt  string   `json:"updated_at"`
+	TemplateID  string   `json:"template_id"`
+	Names       []string `json:"names" jsonschema:"names to pass as create_sandbox's template"`
+	Status      string   `json:"status" jsonschema:"newest build: ready, building, waiting or error"`
+	Phase       string   `json:"phase,omitempty" jsonschema:"newest build's pipeline step (queued, building, pushing, registering, ready, failed)"`
+	CPUCount    int      `json:"cpu_count"`
+	MemoryMB    int      `json:"memory_mb"`
+	Builds      int      `json:"builds"`
+	UpdatedAt   string   `json:"updated_at"`
+	Builtin     bool     `json:"builtin" jsonschema:"true for a platform template available to every organization, false for one the organization built"`
+	Description string   `json:"description,omitempty" jsonschema:"what a built-in template is for"`
 }
 
 type listTemplatesOut struct {
@@ -425,6 +460,36 @@ func (s *server) listTemplates(ctx context.Context, _ *mcp.CallToolRequest, _ st
 		return nil, listTemplatesOut{}, err
 	}
 	out := listTemplatesOut{Templates: []templateOut{}}
+	// Built-in templates come from the gateway's template catalog, the same
+	// source as `anona-compute template list --all`. A gateway without the
+	// catalog answers 404; then only the organization's own are listed.
+	cat, err := s.cfg.API.TemplateCatalog(ctx)
+	if err != nil && api.StatusOf(err) != http.StatusNotFound {
+		return nil, listTemplatesOut{}, err
+	}
+	if err == nil && cat != nil {
+		status := "ready"
+		if cat.Engine != nil && !cat.Engine.Verified {
+			status = "unverified"
+		}
+		for _, e := range cat.Templates {
+			if !e.Public {
+				continue
+			}
+			names := e.Aliases
+			if len(names) == 0 {
+				names = []string{e.TemplateID}
+			}
+			b := templateOut{TemplateID: e.TemplateID, Names: names, Status: status, Builtin: true, Description: e.Description}
+			if e.CPUCount != nil {
+				b.CPUCount = *e.CPUCount
+			}
+			if e.MemoryMB != nil {
+				b.MemoryMB = *e.MemoryMB
+			}
+			out.Templates = append(out.Templates, b)
+		}
+	}
 	for _, t := range ts {
 		names := t.Names
 		if names == nil {
@@ -480,6 +545,63 @@ type createOut struct {
 	EnvdVersion string `json:"envd_version"`
 	// Warnings are the gateway's egress policy warnings.
 	Warnings []string `json:"warnings,omitempty" jsonschema:"what was changed or dropped from the network settings asked for"`
+}
+
+type forkIn struct {
+	SandboxID      string `json:"sandbox_id" jsonschema:"the running sandbox to fork"`
+	Count          int    `json:"count,omitempty" jsonschema:"how many forks to start, 1 to 20 (default 1)"`
+	TimeoutSeconds *int32 `json:"timeout_seconds,omitempty" jsonschema:"each fork's lifetime in seconds (default 300); -1 for no time limit"`
+}
+
+type forkEntry struct {
+	SandboxID  string `json:"sandbox_id,omitempty" jsonschema:"the new sandbox, when this fork started"`
+	TemplateID string `json:"template_id,omitempty"`
+	Error      string `json:"error,omitempty" jsonschema:"why this fork failed; set instead of sandbox_id"`
+	ErrorCode  int32  `json:"error_code,omitempty" jsonschema:"the HTTP-style status of the failure"`
+}
+
+type forkOut struct {
+	Source string      `json:"source_sandbox_id"`
+	Forks  []forkEntry `json:"forks" jsonschema:"one entry per requested fork, in order"`
+	Failed int         `json:"failed" jsonschema:"how many forks failed; the others are running and billed"`
+}
+
+type snapshotIn struct {
+	SandboxID string `json:"sandbox_id" jsonschema:"the running sandbox to snapshot"`
+	Name      string `json:"name,omitempty" jsonschema:"a team-wide name for the snapshot, usable in place of its ID; if the name is already in use, the earlier snapshot of that name is deleted"`
+}
+
+type snapshotOut struct {
+	SnapshotID      string   `json:"snapshot_id"`
+	Names           []string `json:"names"`
+	SourceSandboxID string   `json:"source_sandbox_id,omitempty"`
+	TemplateID      string   `json:"template_id,omitempty"`
+	Status          string   `json:"status,omitempty" jsonschema:"uploading, ready or lost (lost: no longer restorable)"`
+	Size            string   `json:"size,omitempty"`
+	CPUCount        int      `json:"cpu_count,omitempty"`
+	MemoryMB        int      `json:"memory_mb,omitempty"`
+	DiskSizeMB      int      `json:"disk_size_mb,omitempty"`
+	SizeBytes       *int64   `json:"size_bytes"`
+	CreatedAt       string   `json:"created_at"`
+}
+
+type listSnapshotsIn struct {
+	SandboxID string `json:"sandbox_id,omitempty" jsonschema:"only the snapshots taken of this sandbox; leave out for all of the team's"`
+}
+
+type listSnapshotsOut struct {
+	Snapshots []snapshotOut `json:"snapshots"`
+}
+
+type rollbackIn struct {
+	SandboxID string `json:"sandbox_id" jsonschema:"the running sandbox to roll back"`
+	Snapshot  string `json:"snapshot" jsonschema:"snapshot ID or name, of a snapshot taken of this sandbox"`
+}
+
+type rollbackOut struct {
+	SandboxID  string `json:"sandbox_id"`
+	SnapshotID string `json:"snapshot_id"`
+	Status     string `json:"status"`
 }
 
 type resumeIn struct {
@@ -1370,4 +1492,91 @@ func (s *server) ssh(ctx context.Context, _ *mcp.CallToolRequest, in idIn) (*mcp
 		return nil, SSHConfig{}, err
 	}
 	return nil, *c, nil
+}
+
+func (s *server) forkSandbox(ctx context.Context, _ *mcp.CallToolRequest, in forkIn) (*mcp.CallToolResult, forkOut, error) {
+	count := in.Count
+	if count == 0 {
+		count = 1
+	}
+	if count < 1 || count > 20 {
+		return nil, forkOut{}, errors.New("count must be between 1 and 20")
+	}
+	t := int32(300)
+	if in.TimeoutSeconds != nil {
+		t = *in.TimeoutSeconds
+	}
+	if t == 0 || t < -1 {
+		return nil, forkOut{}, errors.New("timeout_seconds must be positive, or -1 for no time limit")
+	}
+	res, err := s.cfg.API.ForkSandbox(ctx, in.SandboxID, int32(count), &t)
+	if err != nil {
+		s.forgetIfGone(in.SandboxID, err)
+		return nil, forkOut{}, err
+	}
+	out := forkOut{Source: in.SandboxID, Forks: []forkEntry{}}
+	for _, r := range res {
+		switch {
+		case r.Sandbox != nil:
+			out.Forks = append(out.Forks, forkEntry{SandboxID: r.Sandbox.SandboxID, TemplateID: r.Sandbox.TemplateID})
+		case r.Error != nil:
+			out.Failed++
+			out.Forks = append(out.Forks, forkEntry{Error: r.Error.Message, ErrorCode: r.Error.Code})
+		default:
+			out.Failed++
+			out.Forks = append(out.Forks, forkEntry{Error: "the API returned neither a sandbox nor an error for this fork"})
+		}
+	}
+	return nil, out, nil
+}
+
+func snapshotView(sn *api.Snapshot) snapshotOut {
+	names := sn.Names
+	if names == nil {
+		names = []string{}
+	}
+	return snapshotOut{SnapshotID: sn.SnapshotID, Names: names, SourceSandboxID: sn.SourceSandboxID, TemplateID: sn.TemplateID, Status: sn.Status,
+		Size: sn.Size, CPUCount: sn.CPUCount, MemoryMB: sn.MemoryMB, DiskSizeMB: sn.DiskSizeMB, SizeBytes: sn.SizeBytes, CreatedAt: timeStr(sn.CreatedAt)}
+}
+
+func (s *server) snapshotSandbox(ctx context.Context, _ *mcp.CallToolRequest, in snapshotIn) (*mcp.CallToolResult, snapshotOut, error) {
+	sn, err := s.cfg.API.CreateSnapshot(ctx, in.SandboxID, strings.TrimSpace(in.Name))
+	if err != nil {
+		s.forgetIfGone(in.SandboxID, err)
+		if api.StatusOf(err) == http.StatusNotImplemented {
+			return nil, snapshotOut{}, fmt.Errorf("this server does not support named snapshots yet: %w", err)
+		}
+		return nil, snapshotOut{}, err
+	}
+	return nil, snapshotView(sn), nil
+}
+
+func (s *server) listSnapshots(ctx context.Context, _ *mcp.CallToolRequest, in listSnapshotsIn) (*mcp.CallToolResult, listSnapshotsOut, error) {
+	list, err := s.cfg.API.ListSnapshots(ctx, in.SandboxID)
+	if err != nil {
+		return nil, listSnapshotsOut{}, err
+	}
+	out := listSnapshotsOut{Snapshots: []snapshotOut{}}
+	for i := range list {
+		out.Snapshots = append(out.Snapshots, snapshotView(&list[i]))
+	}
+	return nil, out, nil
+}
+
+func (s *server) rollbackSandbox(ctx context.Context, _ *mcp.CallToolRequest, in rollbackIn) (*mcp.CallToolResult, rollbackOut, error) {
+	if strings.TrimSpace(in.Snapshot) == "" {
+		return nil, rollbackOut{}, errors.New("snapshot is required: a snapshot ID or name from list_snapshots")
+	}
+	res, err := s.cfg.API.Rollback(ctx, in.SandboxID, in.Snapshot)
+	if err != nil {
+		s.forgetIfGone(in.SandboxID, err)
+		if api.StatusOf(err) == http.StatusNotImplemented {
+			return nil, rollbackOut{}, fmt.Errorf("this server does not support rolling a sandbox back yet: %w", err)
+		}
+		return nil, rollbackOut{}, err
+	}
+	// The rolled-back sandbox's processes are the ones from the snapshot; the
+	// streams this server held are disconnected.
+	s.procs.forget(in.SandboxID)
+	return nil, rollbackOut{SandboxID: res.SandboxID, SnapshotID: res.SnapshotID, Status: res.Status}, nil
 }

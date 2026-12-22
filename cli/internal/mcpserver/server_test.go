@@ -89,7 +89,7 @@ func TestReadOnlyToolSet(t *testing.T) {
 	cs, _ := connect(t, true)
 	names := toolNames(t, cs)
 	want := []string{"get_live_view_url", "get_sandbox", "get_sandbox_logs", "get_sandbox_metrics", "get_usage",
-		"help_request_status", "list_sandboxes", "list_templates", "whoami"}
+		"help_request_status", "list_sandboxes", "list_snapshots", "list_templates", "whoami"}
 	slices.Sort(names)
 	if !slices.Equal(names, want) {
 		t.Fatalf("read-only tools %v, want %v", names, want)
@@ -256,7 +256,7 @@ func TestCreateSize(t *testing.T) {
 
 func TestCreateRunKill(t *testing.T) {
 	cs, fake := connect(t, false)
-	if n := len(toolNames(t, cs)); n != 24 { // get_ssh_config is off without an SSH func; runners_* are off by default
+	if n := len(toolNames(t, cs)); n != 28 { // get_ssh_config is off without an SSH func; runners_* are off by default
 		t.Fatalf("%d tools", n)
 	}
 	out, res := call(t, cs, "create_sandbox", map[string]any{"template": "base", "timeout_seconds": 120, "internet": false, "metadata": map[string]any{"k": "v"}})
@@ -333,12 +333,50 @@ func TestListTemplates(t *testing.T) {
 		t.Fatalf("list_templates: %v", res.Content)
 	}
 	ts := out["templates"].([]any)
-	if len(ts) != 1 {
-		t.Fatalf("templates %v", out)
+	var builtin, custom []map[string]any
+	for _, x := range ts {
+		m := x.(map[string]any)
+		if m["builtin"] == true {
+			builtin = append(builtin, m)
+		} else {
+			custom = append(custom, m)
+		}
 	}
-	tpl := ts[0].(map[string]any)
+	if len(custom) != 1 {
+		t.Fatalf("custom templates %v", out)
+	}
+	tpl := custom[0]
 	if tpl["template_id"] != "abc123" || tpl["status"] != "ready" || tpl["names"].([]any)[0] != "my-env" || tpl["updated_at"] != "2026-10-28T10:05:00Z" {
 		t.Fatalf("template %v", tpl)
+	}
+	if len(builtin) != len(fakee2b.DefaultPlatform) {
+		t.Fatalf("built-in templates %d, want %d: %v", len(builtin), len(fakee2b.DefaultPlatform), out)
+	}
+	var base map[string]any
+	for _, m := range builtin {
+		if m["template_id"] == "base" {
+			base = m
+		}
+	}
+	if base == nil || base["status"] != "ready" || base["names"].([]any)[0] != "base" {
+		t.Fatalf("base built-in missing or wrong: %v", builtin)
+	}
+}
+
+// TestListTemplatesWithoutCatalog: a gateway that predates the template
+// catalog still lists the organization's own templates.
+func TestListTemplatesWithoutCatalog(t *testing.T) {
+	cs, fake := connect(t, true)
+	fake.NoCatalog = true
+	fake.Templates = []map[string]any{{"templateID": "abc123", "buildID": "b1", "cpuCount": 2, "memoryMB": 2048, "buildStatus": "ready",
+		"names": []string{"my-env"}, "updatedAt": "2026-10-28T10:05:00Z"}}
+	out, res := call(t, cs, "list_templates", map[string]any{})
+	if res.IsError {
+		t.Fatalf("list_templates: %v", res.Content)
+	}
+	ts := out["templates"].([]any)
+	if len(ts) != 1 || ts[0].(map[string]any)["builtin"] != false {
+		t.Fatalf("templates %v", out)
 	}
 }
 
