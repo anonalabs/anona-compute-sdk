@@ -38,9 +38,12 @@ marks the request done (in the dashboard or through the API) or --wait passes.
 
   anona-compute ask-help "login needed" --message "lab portal, MFA" --wait 15m
 
-Inside a sandbox it needs nothing but what the platform put there at create
-(ANONA_HELP_TOKEN, ANONA_HELP_URL), and the token reaches only this sandbox's
-own help requests. Outside, pass --sandbox ID and it uses your login or API key.
+The CLI is not installed in the template images, so inside a sandbox an agent
+usually calls the SDK or the HTTP endpoint instead (see the help-requests guide);
+if you install the CLI there, it needs nothing but what the platform put in the
+sandbox at create (ANONA_HELP_TOKEN, ANONA_HELP_URL), and the token reaches only
+this sandbox's own help requests. Outside a sandbox, pass --sandbox ID and it
+uses your login or API key.
 Sandboxes created before help requests were turned on have no token. If help
 requests are turned off for your team, it says so and exits 4.
 

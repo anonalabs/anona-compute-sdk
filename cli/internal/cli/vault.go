@@ -150,7 +150,7 @@ func newVaultCreateCmd(a *app) *cobra.Command {
 	var hosts []string
 	var file string
 	c := &cobra.Command{
-		Use:   "create <name>",
+		Use:   "create NAME",
 		Short: "Store a new secret",
 		Long: `Store a new secret (POST /v1/vault/secrets).
 
@@ -166,7 +166,7 @@ subdomain wildcard (*.github.com, which does not cover the apex), or * on its ow
 for any host, which has to be chosen deliberately.
 
 A name that already exists is a 409: use "vault rotate" to add a version.`,
-		Args: exactArgs(1, "<name>"),
+		Args: exactArgs(1, "NAME"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if len(hosts) == 0 {
 				return usageErr("--host is required: a secret with no allowed hosts cannot be used by anything")
@@ -195,7 +195,7 @@ func newVaultRotateCmd(a *app) *cobra.Command {
 	var hosts []string
 	var file string
 	c := &cobra.Command{
-		Use:   "rotate <name>",
+		Use:   "rotate NAME",
 		Short: "Store a new version of a secret and make it current",
 		Long: `Store a new version of a secret and make it current
 (POST /v1/vault/secrets/{name}/versions).
@@ -205,7 +205,7 @@ to be recreated. Without --host the recorded allowed-hosts list is kept. The
 output shows the allowed hosts and bindings the secret has after the rotation.
 
 The value is read from --value-file or stdin, as with "vault create".`,
-		Args: exactArgs(1, "<name>"),
+		Args: exactArgs(1, "NAME"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			value, err := a.readSecretValue(file)
 			if err != nil {
@@ -230,7 +230,7 @@ The value is read from --value-file or stdin, as with "vault create".`,
 func newVaultHostsCmd(a *app) *cobra.Command {
 	var hosts []string
 	c := &cobra.Command{
-		Use:   "allowed-hosts <name>",
+		Use:   "allowed-hosts NAME",
 		Short: "Replace the hosts a secret may be sent to",
 		Long: `Replace the hosts a secret may be injected to
 (PUT /v1/vault/secrets/{name}/allowed-hosts).
@@ -241,7 +241,7 @@ than waiting out its TTL.
 
 A secret stored before allowed hosts existed has none recorded, and nothing may
 use it until this command sets a list.`,
-		Args: exactArgs(1, "<name>"),
+		Args: exactArgs(1, "NAME"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if len(hosts) == 0 {
 				return usageErr("--host is required: an empty list would leave the secret unusable")
@@ -264,7 +264,7 @@ use it until this command sets a list.`,
 func newVaultDeleteCmd(a *app) *cobra.Command {
 	var removeRules bool
 	c := &cobra.Command{
-		Use:     "delete <name>",
+		Use:     "delete NAME",
 		Aliases: []string{"rm"},
 		Short:   "Delete a secret and every binding of it",
 		Long: `Delete a secret (DELETE /v1/vault/secrets/{name}).
@@ -278,7 +278,7 @@ rule that names the secret, the delete is refused, and the error lists the rules
 without the secret, every sandbox created under them would be refused. Remove the
 rules first, or pass --remove-rules to remove them with the secret. New sandboxes
 then call those hosts without the credential.`,
-		Args: exactArgs(1, "<name>"),
+		Args: exactArgs(1, "NAME"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cl, _, err := a.client()
 			if err != nil {

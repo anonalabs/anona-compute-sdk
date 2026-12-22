@@ -14,10 +14,10 @@ them. The one exception is the internet setting: without --internet or
 document (allowOut, denyOut, allow_internet_access, rules) and cannot be
 combined with the other flags.
 
-Before it sends an update, the command reads the current policy and prints a
-warning on stderr naming any allow-out, deny-out or rule entries the update
-will remove. The warning does not stop the update and does not change stdout,
---json or the exit code.
+An update reads the policy before and after it, and prints a warning on stderr
+naming any allow-out, deny-out or rule entries it removed. Entries the platform
+keeps on its own, such as its DNS resolvers, are not named. The warning does
+not change stdout, --json or the exit code.
 
 Opening the network wider than it is now (internet on, a new allowed host, a
 dropped deny entry) needs an API key with the sandboxes:network scope, or a
@@ -37,7 +37,7 @@ Flags:
 
 Global Flags:
       --api-key string             API key (env ANONA_COMPUTE_API_KEY, ANONA_API_KEY, E2B_API_KEY)
-      --api-url string             API URL (env ANONA_COMPUTE_API_URL, E2B_API_URL; default https://api.<E2B_DOMAIN>)
+      --api-url string             API URL (env ANONA_COMPUTE_API_URL, E2B_API_URL; default https://api.DOMAIN, where DOMAIN is ANONA_COMPUTE_DOMAIN, ANONA_DOMAIN or E2B_DOMAIN, else compute.anonalabs.com)
       --json                       JSON output on stdout (same as -o json)
   -o, --output string              output format: text or json (default "text")
       --profile string             config profile to use (env ANONA_COMPUTE_PROFILE; default "default")

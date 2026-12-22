@@ -43,19 +43,25 @@ func TestLogs(t *testing.T) {
 	if l := readLineTimeout(t, stdout, 5*time.Second); !strings.HasSuffix(l, "boom\n") {
 		t.Fatalf("first follow line %q", l)
 	}
+	// The poll interval is 400 ms, so a line normally lands well inside a second. Each
+	// line gets 5 s, and the fastest of the three must make the second: one line held
+	// up by a loaded machine (make check runs this beside other tests) does not fail
+	// it, a slower poll loop still does.
+	fastest := time.Hour
 	for i := 0; i < 3; i++ {
 		msg := fmt.Sprintf("new %d", i)
 		emitted := time.Now()
 		e.srv.AddLog(id, fakee2b.LogEntry{Timestamp: emitted, Level: "info", Message: msg})
-		l := readLineTimeout(t, stdout, 2*time.Second)
+		l := readLineTimeout(t, stdout, 5*time.Second)
 		lag := time.Since(emitted)
 		if !strings.HasSuffix(l, msg+"\n") {
 			t.Fatalf("follow line %q, want %q", l, msg)
 		}
-		if lag > time.Second {
-			t.Fatalf("line %d arrived after %s", i, lag)
-		}
+		fastest = min(fastest, lag)
 		t.Logf("follow: %q after %s", msg, lag.Round(time.Millisecond))
+	}
+	if fastest > time.Second {
+		t.Fatalf("no follow line arrived within a second; fastest %s", fastest)
 	}
 	if err := cmd.Process.Signal(os.Interrupt); err != nil {
 		t.Fatal(err)

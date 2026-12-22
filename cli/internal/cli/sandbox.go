@@ -228,7 +228,7 @@ func (o *createOpts) register(c *cobra.Command) {
 	f := c.Flags()
 	f.StringVarP(&o.template, "template", "t", "", "template ID or alias (default: profile default_template, else \"base\")")
 	f.StringVar(&o.fromSnapshot, "from-snapshot", "", "start from a named snapshot (its ID or name) instead of a template: its memory, disk, size and network policy")
-	f.StringVar(&o.size, "size", "", "sandbox size: small (1 vCPU, 2 GiB, 10 GiB disk), medium (2, 4 GiB, 20 GiB), large (4, 8 GiB, 40 GiB) or xl (8, 16 GiB, 80 GiB); default: the smallest size that meets the template's minimum (small for base, medium for desktop, agent-desktop and android)")
+	f.StringVar(&o.size, "size", "", "sandbox size: small (1 vCPU, 2 GiB, 10 GiB disk), medium (2, 4 GiB, 20 GiB), large (4, 8 GiB, 40 GiB) or xl (8, 16 GiB, 80 GiB); default: the smallest size that meets the template's minimum (small for base, medium for desktop, agent-desktop, android and android-headless)")
 	f.BoolVar(&o.tailscale, "tailscale", false, "join the sandbox to your tailnet (connect Tailscale first: anona-compute integrations tailscale connect)")
 	f.StringVar(&o.timeout, "timeout", "300s", "sandbox lifetime before it is deleted or paused (e.g. 300s, 1h), or \"never\" for no time limit")
 	f.StringArrayVarP(&o.envs, "env", "e", nil, "environment variable KEY=VALUE for the sandbox (repeatable)")
@@ -410,8 +410,8 @@ summary, and the command exits non-zero if any create failed.`,
 // capacityWaitFlag registers --capacity-wait on c, whose requests are a
 // create or a resume (what names it in the help).
 func capacityWaitFlag(c *cobra.Command, d *time.Duration, what string) {
-	c.Flags().DurationVar(d, "capacity-wait", envDuration("ANONA_COMPUTE_CAPACITY_WAIT", api.DefaultCapacityWait),
-		"how long a "+what+" waits while the server has no capacity yet, e.g. a host is starting (0 = do not wait; env ANONA_COMPUTE_CAPACITY_WAIT)")
+	c.Flags().DurationVar(d, "capacity-wait", envDuration(capacityWaitEnv, api.DefaultCapacityWait),
+		"how long a "+what+" waits while the server has no capacity yet, e.g. a host is starting (0 = do not wait; env ANONA_COMPUTE_CAPACITY_WAIT, a duration or seconds)")
 }
 
 // waitForCapacity sets cl's capacity wait from --capacity-wait (0 turns the
@@ -419,6 +419,11 @@ func capacityWaitFlag(c *cobra.Command, d *time.Duration, what string) {
 // --json output on stdout stays clean. mu serialises those lines with the
 // command's own output.
 func (a *app) waitForCapacity(cl *api.Client, wait time.Duration, mu *sync.Mutex) {
+	if v := a.getenv(capacityWaitEnv); strings.TrimSpace(v) != "" {
+		if _, ok := parseWait(v); !ok {
+			fmt.Fprintf(a.stderr, "anona-compute: warning: %s=%q is neither a duration (10m) nor a number of seconds (600); it is ignored\n", capacityWaitEnv, v)
+		}
+	}
 	cl.CapacityWait = wait
 	if cl.CapacityWait == 0 {
 		cl.CapacityWait = -1 // --capacity-wait 0: no long wait
@@ -440,10 +445,29 @@ func (a *app) waitForCapacity(cl *api.Client, wait time.Duration, mu *sync.Mutex
 	}
 }
 
-// envDuration reads a duration from the environment, or returns def.
+// capacityWaitEnv sets --capacity-wait's default, as it does the SDKs'.
+const capacityWaitEnv = "ANONA_COMPUTE_CAPACITY_WAIT"
+
+// parseWait reads a wait the way the SDKs read ANONA_COMPUTE_CAPACITY_WAIT: a
+// duration ("10m", "90s") or a number of seconds ("600", "1.5"). Negative,
+// NaN and absurdly large values are refused.
+func parseWait(v string) (time.Duration, bool) {
+	v = strings.TrimSpace(v)
+	if d, err := time.ParseDuration(v); err == nil && d >= 0 {
+		return d, true
+	}
+	if f, err := strconv.ParseFloat(v, 64); err == nil && f >= 0 && f < 1e9 {
+		return time.Duration(f * float64(time.Second)), true
+	}
+	return 0, false
+}
+
+// envDuration reads a wait from the environment, or returns def. A value
+// that cannot be read is reported by waitForCapacity, not here: this runs
+// while flags are registered, for every command and for --help.
 func envDuration(name string, def time.Duration) time.Duration {
-	if v, err := time.ParseDuration(os.Getenv(name)); err == nil && v >= 0 {
-		return v
+	if d, ok := parseWait(os.Getenv(name)); ok {
+		return d
 	}
 	return def
 }
@@ -782,6 +806,10 @@ func newKillCmd(a *app) *cobra.Command {
 		Use:     "delete SANDBOX_ID...",
 		Aliases: []string{"kill", "rm"},
 		Short:   "Delete sandboxes",
+		Long: `Delete one or more sandboxes, or every running and paused one with --all --yes.
+
+With --json each deleted sandbox prints {"sandbox_id": "ID", "status": "killed"}.
+The status value is kept as it is because scripts depend on it.`,
 		Args: func(cmd *cobra.Command, args []string) error {
 			if all && len(args) > 0 {
 				return usageErr("use either --all or sandbox IDs, not both")
@@ -1093,7 +1121,7 @@ sandboxes before forking again.`,
 		},
 	}
 	c.Flags().IntVar(&count, "count", 1, "number of forks (1-20)")
-	c.Flags().StringVar(&timeout, "timeout", "300s", "lifetime of each fork (empty = the server default, 15s)")
+	c.Flags().StringVar(&timeout, "timeout", "300s", "lifetime of each fork; an empty value sends no timeout and the server picks its own")
 	return c
 }
 

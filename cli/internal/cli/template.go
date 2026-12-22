@@ -289,7 +289,7 @@ func (a *app) listAllTemplates(cl *api.Client) error {
 	if cat == nil {
 		a.logf("anona-compute: this server has no template catalog (GET /v1/template-catalog), so built-in templates cannot be listed\n")
 	} else if cat.Engine != nil && !cat.Engine.Verified {
-		a.logf("anona-compute: the engine is %s, so this list is not yet confirmed against it; it starts when a sandbox is created\n", cat.Engine.State)
+		a.logf("anona-compute: Anona Compute is %s, so this list is not yet confirmed; it starts when a sandbox is created\n", cat.Engine.State)
 	}
 	if len(rows) == 0 {
 		fmt.Fprintln(a.stderr, "No templates.")
