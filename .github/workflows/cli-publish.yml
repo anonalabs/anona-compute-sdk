@@ -97,17 +97,17 @@ jobs:
           VERSION: ${{ inputs.version }}
           NPM_TAG: ${{ inputs.npm_tag }}
         run: |
-          echo "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || {
+          [[ $VERSION =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || {
             echo "version must look like X.Y.Z, got: $VERSION"
             exit 1
           }
-          echo "$NPM_TAG" | grep -Eq '^[a-z][a-z0-9-]*$' || {
+          [[ $NPM_TAG =~ ^[a-z][a-z0-9-]*$ ]] || {
             echo "npm_tag must be a lowercase dist-tag name ([a-z][a-z0-9-]*), got: $NPM_TAG"
             exit 1
           }
           # npm refuses a tag that is a valid semver range. Within the pattern
           # above those are exactly x and v<digits> (with any number of v's).
-          if echo "$NPM_TAG" | grep -Eq '^v*(x|[0-9]+)$'; then
+          if [[ $NPM_TAG =~ ^v*(x|[0-9]+)$ ]]; then
             echo "npm_tag must not look like a version or a version range, got: $NPM_TAG"
             exit 1
           fi
@@ -148,12 +148,22 @@ jobs:
       - name: a partly published version is finished only from its own CLI source
         if: ${{ !inputs.skip_npm && env.NPM_PARTIAL == '1' }}
         env:
+          GH_TOKEN: ${{ github.token }}
           VERSION: ${{ inputs.version }}
+          NPM_TAG: ${{ inputs.npm_tag }}
         # A run that failed partway through the npm job: its tag exists and
         # nothing under cli/ has changed since, so the build is the same (it is
         # reproducible) and the npm job publishes only what is missing.
         run: |
           tag="cli-v$VERSION"
+          # Publishing again with npm_tag=latest does not promote a test release:
+          # the packages are already on npm (so latest would not move) and the
+          # release would stay a prerelease. Send that to mode=promote.
+          if [ "$NPM_TAG" = latest ] \
+             && [ "$(gh release view "$tag" --json isPrerelease --jq .isPrerelease 2>/dev/null)" = true ]; then
+            echo "$tag is a test release (prerelease): run mode=promote to make it latest" >&2
+            exit 1
+          fi
           if git rev-parse -q --verify "refs/tags/$tag^{commit}" >/dev/null \
              && git diff --quiet "$tag" HEAD -- cli/; then
             echo "$tag exists and cli/ is unchanged since: finishing a partial publish"
@@ -290,7 +300,14 @@ jobs:
                 exit 1
               fi
             else
-              git tag -a "$tag" -m "CLI $VERSION"
+              # cli/v goes on the commit cli-v names (handled first, so it exists
+              # here), not HEAD: the Go module tag and the release tag must agree,
+              # as promote requires.
+              target="$want"
+              if [ "$tag" = "cli/v$VERSION" ]; then
+                target="$(git rev-parse "refs/tags/cli-v$VERSION^{commit}")"
+              fi
+              git tag -a "$tag" -m "CLI $VERSION" "$target"
               git push origin "refs/tags/$tag"
             fi
           done
@@ -385,7 +402,7 @@ jobs:
         run: |
           ls -l ./dist/npm
           # Validated in build; checked again here because this job holds the token.
-          echo "$NPM_TAG" | grep -Eq '^[a-z][a-z0-9-]*$' || { echo "bad npm_tag: $NPM_TAG"; exit 1; }
+          [[ $NPM_TAG =~ ^[a-z][a-z0-9-]*$ ]] || { echo "bad npm_tag: $NPM_TAG"; exit 1; }
           echo "publishing under the npm tag $NPM_TAG"
           publish() {
             name=$(tar -xzOf "$1" package/package.json | jq -r .name)
@@ -435,7 +452,7 @@ jobs:
           VERSION: ${{ inputs.version }}
           DRY_RUN: ${{ inputs.dry_run }}
         run: |
-          echo "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || {
+          [[ $VERSION =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || {
             echo "version must look like X.Y.Z, got: $VERSION"
             exit 1
           }
