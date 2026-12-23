@@ -42,8 +42,8 @@ class Sandbox(e2b_desktop.Sandbox, CapacityWaitMixin, HelpRollbackMixin, AccessM
 
     @classmethod
     def _resolve_api_params(cls, **opts: Unpack[ApiParams]) -> ApiParams:
-        merged = dict(anona_defaults())
         resolved = super()._resolve_api_params(**opts)
+        merged = dict(anona_defaults(resolved))
         merged.update({k: v for k, v in resolved.items() if v is not None})
         return merged  # type: ignore[return-value]
 

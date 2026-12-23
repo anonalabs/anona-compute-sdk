@@ -17,7 +17,6 @@ from urllib.parse import quote, urlencode
 
 from e2b.connection_config import ConnectionConfig
 
-from anona_compute._config import apply_env
 from anona_compute._http import get_json, post_json
 
 
@@ -123,8 +122,17 @@ class Runners:
 
     @property
     def _config(self) -> ConnectionConfig:
-        apply_env()
-        return ConnectionConfig(api_key=self._api_key, api_url=self._api_url)
+        # Resolved like anona_compute.Sandbox: the arguments, then E2B_*, then
+        # ANONA_*, then ANONA_COMPUTE_*. Nothing is written to os.environ, so a
+        # stock e2b call later in the process is never handed the Anona key.
+        # anona_defaults also refuses an Anona key a host only E2B_* chose, and
+        # warns about conflicting variables other than those the arguments decide.
+        from anona_compute.sandbox import anona_defaults
+
+        explicit = {k: v for k, v in (("api_key", self._api_key), ("api_url", self._api_url)) if v}
+        params = dict(anona_defaults(explicit))
+        params.update(explicit)
+        return ConnectionConfig(**params)
 
     def list_installations(self) -> InstallationList:
         body = get_json(self._config, "/v1/runners/installations") or {}

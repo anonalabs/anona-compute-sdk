@@ -178,7 +178,8 @@ class AccessMixin(e2b.Sandbox):
 
     def make_port_public(self, port: int) -> SandboxAccess:
         """Let anyone open ``port`` of this sandbox, with no link or token. Paid plans only: on Free it is
-        refused with ``403`` ``public_ports_paid_only``. Up to 64 public ports."""
+        refused with ``403`` ``public_ports_paid_only``. With an API key it also needs the ``sandboxes:network``
+        scope, or it is refused with ``403`` ``network_scope_required``. Up to 64 public ports."""
         return set_port_public(self.connection_config, self.sandbox_id, port, True)
 
     @classmethod

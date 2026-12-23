@@ -75,6 +75,15 @@ describe("askForHelp from inside a sandbox", () => {
     expect(seen).toHaveLength(2);
   });
 
+  it("reads no environment, and does not throw, without a process global", () => {
+    vi.stubGlobal("process", undefined);
+    try {
+      expect(sandboxCredentials(undefined, NOFILES)).toBeUndefined();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("works without a sandbox ID and then sends no sandbox header", async () => {
     const env = { ANONA_HELP_URL: "https://api.example.test", ANONA_HELP_TOKEN: "row.mac" };
     expect(sandboxCredentials(env, NOFILES)).toEqual({ url: "https://api.example.test", token: "row.mac", sandboxId: "" });

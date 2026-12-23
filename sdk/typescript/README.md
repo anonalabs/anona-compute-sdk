@@ -77,6 +77,19 @@ same diagnostics channels; the Anona-only calls (`live`, `ssh`, `idlePause`, `he
 
 Environment mapping: `ANONA_API_KEY` → `E2B_API_KEY`, `ANONA_DOMAIN` → `E2B_DOMAIN`
 (default `compute.anonalabs.com`), `ANONA_API_URL` → `E2B_API_URL`. `E2B_*` values win.
+The `anona-compute` CLI's names (`ANONA_COMPUTE_API_KEY`, `ANONA_COMPUTE_DOMAIN`,
+`ANONA_COMPUTE_API_URL`) are read too, at the lowest priority, so one shell setup serves both.
+When two variables for one setting hold different values, the SDK emits a process warning of type `AnonaConfigWarning` once,
+naming the variable it uses and the one 0.6.0 will use: from 0.6.0 the order flips to
+`ANONA_COMPUTE_*`, then `ANONA_*`, then `E2B_*`. Set only one of them.
+A `domain` argument also decides the API URL (`https://api.<domain>`), ahead of any API URL variable;
+an explicit API URL argument still wins over it.
+An Anona key (`ANONA_API_KEY` or `ANONA_COMPUTE_API_KEY`) is never sent to a host that only
+`E2B_DOMAIN`, `E2B_API_URL`, `E2B_SANDBOX_URL` or `E2B_DEBUG` chose, unless that host is `compute.anonalabs.com`:
+the request throws `AnonaCredentialError` before anything is sent. Use `E2B_API_KEY` for another
+provider's host, or `ANONA_COMPUTE_DOMAIN` (or a `domain` option) for another Anona Compute host.
+`configure()` checks this too, then copies the key into `E2B_API_KEY` for the stock E2B SDK, as it always has.
+That copy is not guarded: an `E2B_*` host variable set after the call is read by the stock SDK alone.
 
 Development: `pnpm --filter @anona-labs/compute-sdk test` (fake gateway), `pnpm --filter @anona-labs/compute-sdk test:it`
 (needs `GATEWAY_URL` and `GATEWAY_API_KEY`). The tests pin the oldest supported `e2b` (2.61.0); `sdk/latest-e2b-check.sh typescript`

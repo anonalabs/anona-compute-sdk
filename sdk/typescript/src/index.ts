@@ -27,6 +27,7 @@ export {
 } from "./capacity.js";
 export {
   ENV_MAP,
+  AnonaCredentialError,
   DEFAULT_API_URL,
   DEFAULT_DOMAIN,
   DOMAIN_ENV,

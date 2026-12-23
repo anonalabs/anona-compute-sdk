@@ -19,7 +19,7 @@ import {
 } from "./access.js";
 import { withAnonaAuthError } from "./auth.js";
 import { type CapacityWaitOpts, withCapacityWait } from "./capacity.js";
-import { anonaDefaults } from "./config.js";
+import { type ExplicitOpts, anonaDefaults } from "./config.js";
 import { Help, type AskForHelpOpts, type HelpRequest } from "./help.js";
 import { IdlePause } from "./idle.js";
 import { Live } from "./live.js";
@@ -47,6 +47,9 @@ function applyTailscale(opts?: AnonaSandboxOpts): AnonaSandboxOpts | undefined {
 type CreateResponse = Awaited<ReturnType<(typeof E2BSandbox)["createSandbox"]>>;
 type ForkResponse = Awaited<ReturnType<(typeof E2BSandbox)["forkSandbox"]>>;
 
+/** On options `resolveOpts` returned: the keys the Anona defaults filled in. */
+const FILLED = Symbol("anona.filledDefaults");
+
 /**
  * The stock e2b `Sandbox` with Anona defaults, plus `live`, `ssh`,
  * `idlePause`, preview links, public ports and `rename`. `create` and `connect` wait for capacity: while the fleet is
@@ -59,8 +62,30 @@ type ForkResponse = Awaited<ReturnType<(typeof E2BSandbox)["forkSandbox"]>>;
 export class Sandbox extends E2BSandbox {
   protected static override resolveOpts<T extends ConnectionOpts>(opts?: T): T | undefined {
     const resolved = super.resolveOpts(opts) ?? ({} as T);
-    const merged: Record<string, unknown> = { ...anonaDefaults() };
-    for (const [k, v] of Object.entries(resolved)) if (v !== undefined) merged[k] = v;
+    // e2b passes options it already resolved back through here: Sandbox.create
+    // resolves the caller's options, then calls createSandbox with the result,
+    // which resolves them again (connect -> connectSandbox the same way). The keys
+    // the defaults filled in on the first pass are not the caller's, so they must
+    // not count as options on the second: a filled-in domain would derive
+    // https://api.<domain> and override E2B_API_URL, and the credential guard
+    // would take it for a domain option.
+    //
+    // So the marker has to survive that round trip. It is an enumerable symbol
+    // key, which e2b's object spread copies (Object.entries and JSON ignore it,
+    // so it never reaches a request). If a future e2b rebuilt the options key by
+    // key, the marker would be lost and the bug would come back silently: the
+    // test "E2B_API_URL survives e2b resolving the options twice" in
+    // test/domain-api-url.test.ts, and the allowed E2B_API_URL cases in
+    // test/credential-guard.test.ts, fail if that happens. It is read from the
+    // input as well, because super.resolveOpts merges bound options by entries
+    // and drops symbols.
+    const filled = ((opts as Record<symbol, unknown> | undefined)?.[FILLED] ??
+      (resolved as Record<symbol, unknown>)[FILLED]) as string[] | undefined;
+    const explicit: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(resolved)) if (v !== undefined && !filled?.includes(k)) explicit[k] = v;
+    const defaults = anonaDefaults(undefined, explicit as ExplicitOpts);
+    const merged: Record<string | symbol, unknown> = { ...defaults, ...explicit };
+    merged[FILLED] = Object.keys(defaults).filter((k) => explicit[k] === undefined);
     return merged as T;
   }
 
@@ -231,7 +256,8 @@ export class Sandbox extends E2BSandbox {
 
   /**
    * Let anyone open `port` of this sandbox, with no link or token. Paid plans only: on Free it is
-   * refused with `403` `public_ports_paid_only`. Up to 64 public ports.
+   * refused with `403` `public_ports_paid_only`. With an API key it also needs the `sandboxes:network`
+   * scope, or it is refused with `403` `network_scope_required`. Up to 64 public ports.
    */
   makePortPublic(port: number): Promise<SandboxAccess> {
     return setPortPublic(this.connectionConfig, this.sandboxId, port, true);
