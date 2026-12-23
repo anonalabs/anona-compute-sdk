@@ -57,7 +57,7 @@ type Route struct {
 
 // Routes lists every REST route served, for the spec conformance test.
 var Routes = []Route{
-	{"POST", "/v2/sandboxes", []int{201, 400, 401}},
+	{"POST", "/v2/sandboxes", []int{201, 400, 401, 409}},
 	{"GET", "/v2/sandboxes", []int{200, 400, 401}},
 	{"GET", "/sandboxes/{sandboxID}", []int{200, 401, 404}},
 	{"DELETE", "/sandboxes/{sandboxID}", []int{204, 401, 404}},
@@ -189,6 +189,10 @@ type Server struct {
 	signals      []string
 	faults       []*Fault
 	holds        map[string]*Hold
+	// idem holds the Idempotency-Key records (idempotency.go); replays
+	// counts the requests answered from one.
+	idem    map[string]*idemRecord
+	replays int
 	// OutputChunk is how many bytes of a command's output go in one event at
 	// most (default 32 KiB); 1 splits every multi-byte character.
 	OutputChunk int
@@ -211,6 +215,9 @@ type Server struct {
 	// as the gateway does when its egress policy compiler dropped or changed
 	// something (an Anona extension; absent when nil).
 	CreateWarnings []string
+	// IgnoreIdempotency makes the fake ignore Idempotency-Key, as a gateway
+	// that predates it does.
+	IgnoreIdempotency bool
 }
 
 // Configure changes the exported settings (Templates, Platform, NoCatalog,
@@ -282,14 +289,14 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /version", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{"version": "fake-1"})
 	})
-	mux.HandleFunc("POST /v2/sandboxes", s.auth(s.create))
+	mux.HandleFunc("POST /v2/sandboxes", s.auth(s.idempotent(s.create)))
 	mux.HandleFunc("GET /v2/sandboxes", s.auth(s.list))
 	mux.HandleFunc("GET /sandboxes/{sandboxID}", s.auth(s.get))
 	mux.HandleFunc("DELETE /sandboxes/{sandboxID}", s.auth(s.kill))
 	mux.HandleFunc("POST /sandboxes/{sandboxID}/pause", s.auth(s.pause))
 	mux.HandleFunc("POST /v2/sandboxes/{sandboxID}/connect", s.auth(s.connect))
 	mux.HandleFunc("POST /sandboxes/{sandboxID}/timeout", s.auth(s.timeout))
-	mux.HandleFunc("POST /sandboxes/{sandboxID}/fork", s.auth(s.fork))
+	mux.HandleFunc("POST /sandboxes/{sandboxID}/fork", s.auth(s.idempotent(s.fork)))
 	s.registerSnapshots(mux)
 	mux.HandleFunc("GET /v2/sandboxes/{sandboxID}/logs", s.auth(s.logs))
 	mux.HandleFunc("GET /sandboxes/{sandboxID}/metrics", s.auth(s.metrics))
@@ -394,6 +401,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/sandboxes/{sandboxID}/preview-links", s.auth(s.previewLink))
 	mux.HandleFunc("PUT /v1/sandboxes/{sandboxID}/name", s.auth(s.setName))
 	mux.HandleFunc("PUT /v1/sandboxes/{sandboxID}/ports/{port}", s.auth(s.setPort))
+	mux.HandleFunc("GET /v1/sandboxes/{sandboxID}/access", s.auth(s.getAccess))
 	mux.HandleFunc("PUT /sandboxes/{sandboxID}/network", s.auth(s.putNetwork))
 	mux.HandleFunc("GET /v1/sandboxes/{sandboxID}/network/effective", s.auth(s.networkEffective))
 	s.mountEnvd(mux)
@@ -1577,7 +1585,7 @@ func (s *Server) putNetwork(w http.ResponseWriter, r *http.Request, body []byte)
 	}
 	sb.Network = &in
 	if slices.Contains(in.AllowOut, "1.1.1.1") {
-		w.Header().Set("X-Anona-Warnings", `["network.allowOut[0]: 1.1.1.1 is a platform DNS resolver, reachable on port 53 only; HTTP and HTTPS to it are refused"]`)
+		w.Header().Set("X-Anona-Warnings", `["network.allowOut[0]: 1.1.1.1 is a platform DNS resolver; this entry reaches it on port 53 only"]`)
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -1604,6 +1612,18 @@ func nonNil(s []string) []string {
 		return []string{}
 	}
 	return s
+}
+
+// getAccess answers like the gateway's GET /v1/sandboxes/{id}/access.
+func (s *Server) getAccess(w http.ResponseWriter, r *http.Request, _ []byte) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sb := s.lookup(w, r)
+	if sb == nil {
+		return
+	}
+	ports := append([]int{}, sb.PublicPorts...)
+	writeJSON(w, 200, map[string]any{"sandboxID": sb.ID, "allowPublicTraffic": sb.AllowPublic, "publicPorts": ports, "idlePauseMinutes": 0})
 }
 
 // setPort answers like the gateway's PUT /v1/sandboxes/{id}/ports/{port}: it

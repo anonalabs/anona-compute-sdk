@@ -48,11 +48,14 @@ const annotationExit = "anona-compute/exit-codes"
 // help adds code 6 (rootExitCodesHelp), which only ask-help returns.
 const exitCodesHelp = `Exit codes:
   0    success
-  1    general error
+  1    general error, including a 403 network_ceiling (your team's network
+       settings refuse the request)
   2    usage error (bad flag, argument or value)
   3    not signed in, or the credential was refused (HTTP 401/403)
   4    not found (HTTP 404)
-  5    plan limit or rate limit (HTTP 429, or error_code plan_limit_exceeded)
+  5    plan limit, quota, credit or rate limit (HTTP 402 or 429, or a plan or
+       quota error_code at any status: plan_limit_exceeded, credit_exhausted,
+       sandbox_quota_exceeded, public_ports_paid_only, rate_limited)
   exec and run pass the remote command's exit status through unchanged
   (0-255; 130 after Ctrl-C) and exit 125 when anona-compute itself failed,
   for any of the reasons 1-5 above; their --json error keeps that detailed
@@ -105,6 +108,10 @@ type app struct {
 	verbose    bool
 	reqTimeout timeoutFlag
 	webURL     string // login --web-url
+
+	// envWarned is set once the environment-conflict warnings are printed
+	// (or must not be: doctor reports them as a check instead).
+	envWarned bool
 
 	// set in PersistentPreRunE
 	ctx context.Context
@@ -175,7 +182,27 @@ func (a *app) settings() (config.Settings, error) {
 	if err != nil {
 		return config.Settings{}, err
 	}
-	return config.Resolve(f, config.Flags{Profile: a.profile, APIURL: a.apiURL, APIKey: a.apiKey, WebURL: a.webURL}, a.getenv), nil
+	fl := a.flags()
+	a.warnEnvConflicts(fl)
+	return config.Resolve(f, fl, a.getenv), nil
+}
+
+func (a *app) flags() config.Flags {
+	return config.Flags{Profile: a.profile, APIURL: a.apiURL, APIKey: a.apiKey, WebURL: a.webURL}
+}
+
+// warnEnvConflicts prints, once per run, one stderr line for each setting
+// that two environment variables give different values, naming the variable
+// used and the ones ignored, never the values. It goes to stderr in every
+// output mode: stdout carries --json output and, for `mcp`, the protocol.
+func (a *app) warnEnvConflicts(fl config.Flags) {
+	if a.envWarned {
+		return
+	}
+	a.envWarned = true
+	for _, c := range config.Conflicts(fl, a.getenv) {
+		fmt.Fprintf(a.stderr, "anona-compute: warning: %s\n", c)
+	}
 }
 
 func (a *app) userAgent() string { return "anona-compute/" + a.version }
@@ -192,7 +219,26 @@ func (a *app) credStore() (*auth.Store, error) {
 }
 
 func (a *app) dashboard(s config.Settings) *auth.Client {
-	return &auth.Client{WebURL: s.WebURL, UserAgent: a.sessionUserAgent(), HTTP: &http.Client{Timeout: 30 * time.Second}}
+	return &auth.Client{WebURL: s.WebURL, UserAgent: a.sessionUserAgent(), HTTP: sameHostRedirects(&http.Client{Timeout: 30 * time.Second})}
+}
+
+// sameHostRedirects makes hc follow a redirect only to the same scheme, host
+// and port (config.NormalizeURL). Go drops Authorization and cookies on a
+// redirect to another domain, but not X-API-Key or other custom headers, so
+// a cross-host redirect would carry the key to wherever the server pointed.
+// Such a response is returned as it is, as envd's client does with every
+// redirect, and fails the call.
+func sameHostRedirects(hc *http.Client) *http.Client {
+	hc.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 10 {
+			return errors.New("stopped after 10 redirects")
+		}
+		if config.NormalizeURL(req.URL.String()) != config.NormalizeURL(via[0].URL.String()) {
+			return http.ErrUseLastResponse
+		}
+		return nil
+	}
+	return hc
 }
 
 // sessionUserAgent names the machine, so the dashboard's session row says
@@ -232,15 +278,25 @@ var savedKeyRE = regexp.MustCompile(`^(ac|e2b)_[0-9a-f]{40}$`)
 const savedKeyFormatMsg = "API key has the wrong format: keys are ac_ (or legacy e2b_) followed by 40 lowercase hex characters " +
 	"(a development key of another length can still be used through ANONA_COMPUTE_API_KEY or --api-key)"
 
+// noCapacityWait turns the client's long capacity wait off. Every command
+// starts with it off, so a capacity 503 fails it within the short retry
+// budget; the commands that start a sandbox (create, run, resume, fork, and
+// the MCP server's tools for those) turn it back on with waitForCapacity,
+// which also prints a progress line for each wait.
+const noCapacityWait = -1
+
 // client returns an API client, or an auth error when no key is set.
 func (a *app) client() (*api.Client, config.Settings, error) {
 	s, err := a.settings()
 	if err != nil {
 		return nil, s, err
 	}
+	if msg := s.CredentialRefusal(); msg != "" {
+		return nil, s, &exitError{code: ExitAuth, err: errors.New(msg)}
+	}
 	// No client-wide Timeout: it would cut off build event streams and
 	// context uploads too. The API client bounds each unary call instead.
-	hc := &http.Client{}
+	hc := sameHostRedirects(&http.Client{})
 	// An API key (flag, environment or profile) wins over a browser login.
 	if s.APIKey == "" && s.Session {
 		ts, err := a.sessionTokens(s)
@@ -256,7 +312,8 @@ func (a *app) client() (*api.Client, config.Settings, error) {
 			}
 			return t, err
 		}, Refresh: ts.Invalidate, UserAgent: a.userAgent(), HTTP: hc,
-			Timeout: a.reqTimeout.unary(), LifecycleTimeout: a.reqTimeout.lifecycle()}, s, nil
+			Timeout: a.reqTimeout.unary(), LifecycleTimeout: a.reqTimeout.lifecycle(),
+			CapacityWait: noCapacityWait}, s, nil
 	}
 	if s.APIKey == "" {
 		return nil, s, &exitError{code: ExitAuth, err: errors.New("not signed in: run `anona-compute login` (browser), or set ANONA_COMPUTE_API_KEY, ANONA_API_KEY or E2B_API_KEY, pass --api-key, or run `anona-compute login --with-api-key`")}
@@ -266,7 +323,8 @@ func (a *app) client() (*api.Client, config.Settings, error) {
 	}
 	a.verbosef("api %s, profile %s", s.APIURL, s.Profile)
 	return &api.Client{BaseURL: s.APIURL, APIKey: s.APIKey, UserAgent: a.userAgent(), HTTP: hc,
-		Timeout: a.reqTimeout.unary(), LifecycleTimeout: a.reqTimeout.lifecycle()}, s, nil
+		Timeout: a.reqTimeout.unary(), LifecycleTimeout: a.reqTimeout.lifecycle(),
+		CapacityWait: noCapacityWait}, s, nil
 }
 
 // defaultRequestTimeout bounds every non-streaming request when
@@ -326,11 +384,17 @@ func newRoot(a *app) *cobra.Command {
 		Short: "Anona Compute CLI: create and use sandboxes",
 		Long: `anona-compute manages Anona Compute sandboxes through the E2B-compatible API.
 
-Configuration comes from flags, then the environment (the API key from
-ANONA_COMPUTE_API_KEY, then ANONA_API_KEY when it holds an ac_ or e2b_ key,
-then E2B_API_KEY; ANONA_COMPUTE_DOMAIN, ANONA_DOMAIN or E2B_DOMAIN,
-ANONA_COMPUTE_API_URL or E2B_API_URL), then the profile in $XDG_CONFIG_HOME/anona-compute/config.toml.
-anona-compute doctor checks the whole chain.
+Configuration comes from flags, then the environment (ANONA_COMPUTE_*, then
+ANONA_*, then E2B_*), then the profile in
+$XDG_CONFIG_HOME/anona-compute/config.toml, then defaults:
+  API key  ANONA_COMPUTE_API_KEY, ANONA_API_KEY (only an ac_ or e2b_ key),
+           E2B_API_KEY
+  domain   ANONA_COMPUTE_DOMAIN, ANONA_DOMAIN, E2B_DOMAIN
+  API URL  ANONA_COMPUTE_API_URL, ANONA_API_URL, E2B_API_URL; else the
+           profile's api_url, unless a domain comes from the environment;
+           else https://api.DOMAIN
+When two of these variables give one setting different values, a warning on
+stderr names the one used. anona-compute doctor checks the whole chain.
 
 JSON output:
   --json (or -o json) prints JSON on stdout. A list command (list, ps,
@@ -372,7 +436,7 @@ JSON output:
 
 	pf := root.PersistentFlags()
 	pf.StringVar(&a.profile, "profile", "", "config profile to use (env ANONA_COMPUTE_PROFILE; default \"default\")")
-	pf.StringVar(&a.apiURL, "api-url", "", "API URL (env ANONA_COMPUTE_API_URL, E2B_API_URL; default https://api.DOMAIN, where DOMAIN is ANONA_COMPUTE_DOMAIN, ANONA_DOMAIN or E2B_DOMAIN, else compute.anonalabs.com)")
+	pf.StringVar(&a.apiURL, "api-url", "", "API URL (env ANONA_COMPUTE_API_URL, ANONA_API_URL, E2B_API_URL; default https://api.DOMAIN, where DOMAIN is ANONA_COMPUTE_DOMAIN, ANONA_DOMAIN or E2B_DOMAIN, else compute.anonalabs.com)")
 	pf.StringVar(&a.apiKey, "api-key", "", "API key (env ANONA_COMPUTE_API_KEY, ANONA_API_KEY, E2B_API_KEY)")
 	pf.StringVarP(&a.output, "output", "o", "text", "output format: text or json")
 	pf.BoolVar(&a.jsonFlag, "json", false, "JSON output on stdout (same as -o json)")
@@ -495,6 +559,9 @@ func Main(version string, args []string, stdin io.Reader, stdout, stderr io.Writ
 			msg += " (request " + id + ")"
 		}
 		fmt.Fprintf(stderr, "anona-compute: %s\n", msg)
+		if h := rerunHint(err); h != "" {
+			fmt.Fprintf(stderr, "anona-compute: %s\n", h)
+		}
 	}
 	return code
 }
@@ -533,8 +600,8 @@ func jsonRequested(args []string) bool {
 }
 
 // errorObject is the body of the --json error envelope. Every key is
-// snake_case; status, error_code and request_id are present only when known,
-// and outcome_unknown only when true.
+// snake_case; status, error_code, request_id and idempotency_key are present
+// only when known, and outcome_unknown only when true.
 func errorObject(err error, code int) map[string]any {
 	obj := map[string]any{"message": err.Error(), "exit_code": code}
 	if st := api.StatusOf(err); st != 0 {
@@ -546,8 +613,11 @@ func errorObject(err error, code int) map[string]any {
 	} else if c := networkErrorCode(err); c != "" {
 		obj["error_code"] = c
 	}
-	if apiErr != nil && apiErr.OutcomeUnknown {
+	if outcomeUnknown(err) {
 		obj["outcome_unknown"] = true
+	}
+	if k := idempotencyKeyOfErr(err); k != "" {
+		obj["idempotency_key"] = k
 	}
 	if id := requestID(err); id != "" {
 		obj["request_id"] = id
@@ -597,23 +667,47 @@ func networkErrorCode(err error) string {
 // (the Anona Memory CLI), so this one is anona-compute.
 const BinaryName = "anona-compute"
 
+// exitByErrorCode maps an API error_code to an exit code whatever the HTTP
+// status, because the status alone misleads: a plan limit is a 403 and a
+// quota, not a sign-in problem; a team's network ceiling is a 403 and a policy
+// refusal, not a credential problem. Codes not listed here fall back to the
+// status (exitCodeFor). To classify a new code, add one line.
+var exitByErrorCode = map[string]int{
+	// Quotas, credit and plan limits: exit 5.
+	"plan_limit_exceeded":    ExitQuota, // 403 (keys, templates, paused sandboxes, sizes) or 429
+	"credit_exhausted":       ExitQuota, // 402
+	"sandbox_quota_exceeded": ExitQuota, // 429, or 400 for a volume quota
+	"public_ports_paid_only": ExitQuota, // 403: a paid-plan feature
+	"rate_limited":           ExitQuota, // 429
+	// A 403 that is about policy, not credentials: exit 1.
+	"network_ceiling": ExitError, // the team's network settings are a ceiling
+	// A 403 that the right credential fixes: exit 3.
+	"network_scope_required": ExitAuth, // the key lacks sandboxes:network
+}
+
 func exitCodeFor(err error) int {
 	var ee *exitError
 	if errors.As(err, &ee) {
 		return ee.code
 	}
-	switch api.StatusOf(err) {
+	st := api.StatusOf(err)
+	if st != 0 {
+		if code, ok := exitByErrorCode[api.CodeOf(err)]; ok {
+			return code
+		}
+	}
+	switch st {
 	case 0:
 	case http.StatusUnauthorized, http.StatusForbidden:
-		// A plan limit is a quota whatever its status (403 for keys,
-		// templates, paused sandboxes and sizes), not a sign-in problem.
-		if api.CodeOf(err) == "plan_limit_exceeded" {
-			return ExitQuota
+		// A team that is not active (tenant_suspended, tenant_frozen, ...):
+		// the credential is fine and signing in again would not help.
+		if api.TeamInactive(err) {
+			return ExitError
 		}
 		return ExitAuth
 	case http.StatusNotFound:
 		return ExitNotFound
-	case http.StatusTooManyRequests:
+	case http.StatusPaymentRequired, http.StatusTooManyRequests:
 		return ExitQuota
 	default:
 		return ExitError

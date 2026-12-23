@@ -10,6 +10,7 @@ import (
 	"os/signal"
 	"regexp"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -142,17 +143,28 @@ func buildCommand(parts []string) string {
 
 func (a *app) envdClient(s config.Settings, id, token, version string, domain *string, user string) *envd.Client {
 	base := s.SandboxURL
+	apiDomain := domain != nil && *domain != ""
 	if base == "" {
 		d := s.Domain
-		if domain != nil && *domain != "" {
+		if apiDomain {
 			d = *domain
 		}
 		base = envd.URL(id, d)
 	}
 	a.verbosef("envd %s", base)
+	hc := &http.Client{}
+	if msg := s.SandboxRefusal(base, apiDomain); msg != "" {
+		// Every envd call goes through this client, so none is sent.
+		hc.Transport = refuseTransport{&exitError{code: ExitAuth, err: errors.New(msg)}}
+	}
 	return &envd.Client{BaseURL: base, SandboxID: id, AccessToken: token, EnvdVersion: version, User: user,
-		UserAgent: a.userAgent(), HTTP: &http.Client{}, Timeout: a.reqTimeout.unary()}
+		UserAgent: a.userAgent(), HTTP: hc, Timeout: a.reqTimeout.unary()}
 }
+
+// refuseTransport fails every request with err before anything is sent.
+type refuseTransport struct{ err error }
+
+func (t refuseTransport) RoundTrip(*http.Request) (*http.Response, error) { return nil, t.err }
 
 // signalGrace is how long a process that could not be signalled has to report
 // its exit before the CLI stops waiting. It is also how long an interrupted
@@ -485,8 +497,10 @@ and finally {"type":"exit","exit_code":N}.
 // createForRun creates run's sandbox. An interrupt does not cut the create
 // off: it has createGrace to answer, so that run can delete what it made, and
 // stopped tells run not to start the command. A second interrupt gives up.
-func (a *app) createForRun(cl *api.Client, req api.NewSandboxV2, sigCh <-chan os.Signal) (sb *api.Sandbox, stopped bool, err error) {
-	ctx, cancel := context.WithCancel(context.Background())
+// The create is sent with idempotency key key; givenKey says it came from
+// --idempotency-key.
+func (a *app) createForRun(cl *api.Client, req api.NewSandboxV2, key string, givenKey bool, sigCh <-chan os.Signal) (sb *api.Sandbox, stopped bool, err error) {
+	ctx, cancel := context.WithCancel(api.WithIdempotencyKey(context.Background(), key))
 	defer cancel()
 	type result struct {
 		sb  *api.Sandbox
@@ -514,7 +528,7 @@ func (a *app) createForRun(cl *api.Client, req api.NewSandboxV2, sigCh <-chan os
 			}
 		case <-giveUp:
 		}
-		return nil, true, interrupted("interrupted before the create finished; a sandbox may still have been created: check with `%s list`", BinaryName)
+		return nil, true, withKey(interrupted("interrupted before the create finished; a sandbox may still have been created: check with `%s list`", BinaryName), key, "run", givenKey, true)
 	}
 }
 
@@ -539,6 +553,7 @@ func newRunCmd(a *app) *cobra.Command {
 	co := &createOpts{}
 	eo := &execOpts{}
 	var keep bool
+	var capacityWait time.Duration
 	c := &cobra.Command{
 		Use:   "run [flags] -- COMMAND [ARGS...]",
 		Short: "Create a sandbox, run one command, then delete the sandbox",
@@ -546,6 +561,10 @@ func newRunCmd(a *app) *cobra.Command {
 the sandbox (also on error or Ctrl-C). anona-compute exits with the command's exit code;
 -i/--stdin streams this terminal's stdin to the command. For what a run cost,
 see anona-compute usage.
+
+When the server has no capacity yet (a host is starting, or the sandbox
+server is waking), the create waits up to --capacity-wait (10 minutes by
+default) and prints a progress line on stderr each time it retries.
 
 ` + exitCodesHelp,
 		Annotations: map[string]string{annotationExit: "passthrough"},
@@ -556,6 +575,9 @@ see anona-compute usage.
 			return nil
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := checkIdempotencyKey(co.idempotencyKey); err != nil {
+				return err
+			}
 			cl, s, err := a.client()
 			if err != nil {
 				return err
@@ -569,14 +591,20 @@ see anona-compute usage.
 			sigCh, stop := watchSignals()
 			defer stop()
 			eo.signals, eo.outlives = sigCh, keep
+			a.waitForCapacity(cl, capacityWait, &sync.Mutex{})
 			started := time.Now()
-			sb, stopped, err := a.createForRun(cl, req, sigCh)
+			key := keyOr(co.idempotencyKey)
+			sb, stopped, err := a.createForRun(cl, req, key, co.idempotencyKey != "", sigCh)
 			if err != nil {
-				return err
+				var ke *keyedError
+				if errors.As(err, &ke) {
+					return err
+				}
+				return withKey(co.explainCreateError(err), key, "run", co.idempotencyKey != "", false)
 			}
 			a.logf("anona-compute: created sandbox %s\n", sb.SandboxID)
 			if a.json() {
-				a.emit(map[string]any{"type": "created", "sandbox_id": sb.SandboxID, "template_id": sb.TemplateID})
+				a.emit(map[string]any{"type": "created", "sandbox_id": sb.SandboxID, "template_id": sb.TemplateID, "idempotency_key": key})
 			}
 			deleted := false
 			defer func() {
@@ -627,5 +655,7 @@ see anona-compute usage.
 	co.register(c)
 	eo.register(c, false)
 	c.Flags().BoolVar(&keep, "keep", false, "do not delete the sandbox after the command")
+	capacityWaitFlag(c, &capacityWait, "run")
+	idempotencyKeyFlag(c, &co.idempotencyKey, "the same sandbox instead of a new one")
 	return c
 }

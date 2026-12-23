@@ -267,7 +267,8 @@ func (s *server) registerWrite(srv *mcp.Server) {
 		Description: "Create and start a new sandbox (a microVM) and return its sandbox_id. Templates: base (Ubuntu with bash, git, curl), python, node, code-interpreter, desktop (XFCE desktop for computer use), agent-desktop (the desktop plus the coding-agent CLIs), android (the desktop plus an Android 15 device driven over adb or in a desktop window, size medium or larger), android-headless (an Android 15 device driven over adb, no desktop, with the coding-agent CLIs, size medium or larger), pi (the Pi coding agent, headless), or a custom template. " +
 			"size picks the vCPU, memory and disk (small, medium, large or xl); without it the sandbox runs at the smallest size that meets the template's minimum. " +
 			"tailscale joins it to the team's tailnet (Tailscale must be connected for the team). " +
-			"timeout_seconds is the lifetime (default 300); -1 means no time limit (the sandbox runs until killed). idle_pause_minutes pauses it after that many idle minutes (0: never); omitted, the platform's default applies. Kill sandboxes you no longer need.",
+			"timeout_seconds is the lifetime (default 300); -1 means no time limit (the sandbox runs until killed). idle_pause_minutes pauses it after that many idle minutes (0: never); omitted, the platform's default applies. Kill sandboxes you no longer need. " +
+			"If a call fails saying its outcome is unknown, call again with the same arguments and the idempotency_key the error names: that returns the sandbox if it started, instead of a new one.",
 		Annotations: annotate(additive, "Create sandbox"),
 		InputSchema: schema[createIn](func(p map[string]*jsonschema.Schema) {
 			p["timeout_seconds"].Minimum = fptr(-1)
@@ -301,7 +302,7 @@ func (s *server) registerWrite(srv *mcp.Server) {
 		Description: "Fork a running sandbox: checkpoint it with its memory and start count new sandboxes from that checkpoint (default 1, at most 20). Each fork continues from the same running state in its own sandbox. " +
 			"This starts new billed sandboxes: every fork costs like a created sandbox until it ends or you kill it, and each one counts against the plan's sandbox limits. The source keeps running. " +
 			"timeout_seconds is each fork's lifetime (default 300; -1 for no time limit). " +
-			"The result has one entry per fork, and an entry is either a sandbox (sandbox_id) or an error, so a fork can partly succeed: check failed and each entry's error. The call is not retried once sent; if the answer is lost, run list_sandboxes before forking again.",
+			"The result has one entry per fork, and an entry is either a sandbox (sandbox_id) or an error, so a fork can partly succeed: check failed and each entry's error. If a call fails saying its outcome is unknown, call again with the same arguments and the idempotency_key the error names to get the same forks instead of new ones.",
 		Annotations: annotate(additive, "Fork sandbox"),
 		InputSchema: schema[forkIn](func(p map[string]*jsonschema.Schema) {
 			p["count"].Minimum, p["count"].Maximum = fptr(1), fptr(20)
@@ -537,6 +538,7 @@ type createIn struct {
 	Metadata         map[string]string `json:"metadata,omitempty" jsonschema:"labels to find the sandbox by later (list_sandboxes metadata filter)"`
 	EnvVars          map[string]string `json:"env_vars,omitempty" jsonschema:"environment variables for every command in the sandbox"`
 	Tailscale        bool              `json:"tailscale,omitempty" jsonschema:"join the sandbox to the team's tailnet (needs Tailscale connected for the team; get_sandbox then reports tailscale.state, ip and hostname)"`
+	IdempotencyKey   string            `json:"idempotency_key,omitempty" jsonschema:"only to retry a call whose outcome was unknown: its idempotency_key, sent again with the same arguments, returns that call's sandbox instead of a new one. Omitted, a new key is used"`
 }
 
 type createOut struct {
@@ -545,12 +547,15 @@ type createOut struct {
 	EnvdVersion string `json:"envd_version"`
 	// Warnings are the gateway's egress policy warnings.
 	Warnings []string `json:"warnings,omitempty" jsonschema:"what was changed or dropped from the network settings asked for"`
+	// IdempotencyKey is the key the create was sent with.
+	IdempotencyKey string `json:"idempotency_key" jsonschema:"the idempotency key this call was sent with"`
 }
 
 type forkIn struct {
 	SandboxID      string `json:"sandbox_id" jsonschema:"the running sandbox to fork"`
 	Count          int    `json:"count,omitempty" jsonschema:"how many forks to start, 1 to 20 (default 1)"`
 	TimeoutSeconds *int32 `json:"timeout_seconds,omitempty" jsonschema:"each fork's lifetime in seconds (default 300); -1 for no time limit"`
+	IdempotencyKey string `json:"idempotency_key,omitempty" jsonschema:"only to retry a call whose outcome was unknown: its idempotency_key, sent again with the same arguments, returns that call's forks instead of new ones. Omitted, a new key is used"`
 }
 
 type forkEntry struct {
@@ -564,6 +569,8 @@ type forkOut struct {
 	Source string      `json:"source_sandbox_id"`
 	Forks  []forkEntry `json:"forks" jsonschema:"one entry per requested fork, in order"`
 	Failed int         `json:"failed" jsonschema:"how many forks failed; the others are running and billed"`
+	// IdempotencyKey is the key the fork was sent with.
+	IdempotencyKey string `json:"idempotency_key" jsonschema:"the idempotency key this call was sent with"`
 }
 
 type snapshotIn struct {
@@ -1088,11 +1095,15 @@ func (s *server) createSandbox(ctx context.Context, _ *mcp.CallToolRequest, in c
 			req.AutoPause.IdleMinutes = in.IdlePauseMinutes
 		}
 	}
-	sb, err := s.cfg.API.CreateSandbox(ctx, req)
+	key, err := idempotencyKey(in.IdempotencyKey)
 	if err != nil {
 		return nil, createOut{}, err
 	}
-	return nil, createOut{SandboxID: sb.SandboxID, TemplateID: sb.TemplateID, EnvdVersion: sb.EnvdVersion, Warnings: sb.Warnings}, nil
+	sb, err := s.cfg.API.CreateSandbox(api.WithIdempotencyKey(ctx, key), req)
+	if err != nil {
+		return nil, createOut{}, keyedErr(err, key, in.IdempotencyKey != "")
+	}
+	return nil, createOut{SandboxID: sb.SandboxID, TemplateID: sb.TemplateID, EnvdVersion: sb.EnvdVersion, Warnings: sb.Warnings, IdempotencyKey: key}, nil
 }
 
 func (s *server) killSandbox(ctx context.Context, _ *mcp.CallToolRequest, in idIn) (*mcp.CallToolResult, statusOut, error) {
@@ -1509,12 +1520,16 @@ func (s *server) forkSandbox(ctx context.Context, _ *mcp.CallToolRequest, in for
 	if t == 0 || t < -1 {
 		return nil, forkOut{}, errors.New("timeout_seconds must be positive, or -1 for no time limit")
 	}
-	res, err := s.cfg.API.ForkSandbox(ctx, in.SandboxID, int32(count), &t)
+	key, err := idempotencyKey(in.IdempotencyKey)
 	if err != nil {
-		s.forgetIfGone(in.SandboxID, err)
 		return nil, forkOut{}, err
 	}
-	out := forkOut{Source: in.SandboxID, Forks: []forkEntry{}}
+	res, err := s.cfg.API.ForkSandbox(api.WithIdempotencyKey(ctx, key), in.SandboxID, int32(count), &t)
+	if err != nil {
+		s.forgetIfGone(in.SandboxID, err)
+		return nil, forkOut{}, keyedErr(err, key, in.IdempotencyKey != "")
+	}
+	out := forkOut{Source: in.SandboxID, Forks: []forkEntry{}, IdempotencyKey: key}
 	for _, r := range res {
 		switch {
 		case r.Sandbox != nil:
@@ -1528,6 +1543,33 @@ func (s *server) forkSandbox(ctx context.Context, _ *mcp.CallToolRequest, in for
 		}
 	}
 	return nil, out, nil
+}
+
+// idempotencyKey is the idempotency_key argument, validated, or a new key
+// when it is empty: one key per tool call.
+func idempotencyKey(given string) (string, error) {
+	if given == "" {
+		return api.NewIdempotencyKey(), nil
+	}
+	if !api.ValidIdempotencyKey(given) {
+		return "", errors.New("idempotency_key must be 1 to 255 lowercase letters (a-z), digits or hyphens, such as a lowercase UUID")
+	}
+	return given, nil
+}
+
+// keyedErr makes a failed create or fork name the idempotency key it was sent
+// with, unless its message already does. given says the caller passed the key.
+func keyedErr(err error, key string, given bool) error {
+	if api.CodeOf(err) == api.CodeIdempotencyMismatch {
+		if given {
+			return fmt.Errorf("idempotency_key %s was already used with different arguments: retry with exactly the arguments of the call that returned it, or leave idempotency_key out to start a new sandbox: %w", key, err)
+		}
+		return fmt.Errorf("this is a bug in the anona-compute MCP server: idempotency key %s reached the server with two different requests; please report it: %w", key, err)
+	}
+	if strings.Contains(err.Error(), key) {
+		return err
+	}
+	return fmt.Errorf("%w (idempotency_key %s)", err, key)
 }
 
 func snapshotView(sn *api.Snapshot) snapshotOut {

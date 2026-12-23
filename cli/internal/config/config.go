@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -189,6 +191,23 @@ type Settings struct {
 	CredentialStore string
 	Org             string
 	Email           string
+
+	// KeySource is where APIKey came from: "flag", the environment
+	// variable's name, "profile", or "" when there is no key.
+	KeySource string
+	// ForeignAPIVar / ForeignWebVar / ForeignSandboxVar / ForeignDomainVar
+	// name the E2B_* variable (E2B_DOMAIN, E2B_API_URL, E2B_SANDBOX_URL) that
+	// alone moved the API URL / dashboard origin / sandbox URL / domain off
+	// what this profile would otherwise use and off the public Anona Compute
+	// host. Empty when no such variable did. See CredentialRefusal.
+	ForeignAPIVar     string
+	ForeignWebVar     string
+	ForeignSandboxVar string
+	ForeignDomainVar  string
+	// HomeWebURL is the dashboard origin without the E2B_* host variables:
+	// where a browser login was exchanged, so where its cached token is
+	// keyed. logout clears both.
+	HomeWebURL string
 }
 
 // Flags are the global flag values; empty means unset.
@@ -199,31 +218,307 @@ type Flags struct {
 	WebURL  string
 }
 
-// Resolve applies, in order: flags, environment, profile, defaults.
+// Resolve applies, in order: flags, ANONA_COMPUTE_*, ANONA_*, E2B_*, the
+// profile, then defaults. Every Anona Compute client uses this order.
 //
-// Environment variables are ANONA_COMPUTE_*, so they never mix with the
-// Anona Memory CLI's ANONA_* settings; E2B_* are what the E2B SDKs read.
+// E2B_* are what the E2B SDKs read. ANONA_* are shared with other Anona
+// products, which is why ANONA_API_KEY is filtered (below).
 //
 // Domain: ANONA_COMPUTE_DOMAIN, ANONA_DOMAIN, E2B_DOMAIN, then the profile.
-// API URL: --api-url, ANONA_COMPUTE_API_URL, E2B_API_URL, profile api_url, then
-// https://api.<domain> (the SDK's own fallback).
+// API URL: --api-url, ANONA_COMPUTE_API_URL, ANONA_API_URL, E2B_API_URL,
+// profile api_url, then https://api.<domain> (the SDK's own fallback). A
+// domain from the environment outranks the profile, so when one is set and no
+// flag or environment variable gives an API URL, the URL is derived from that
+// domain and the profile's api_url is not used.
 // API key: --api-key, ANONA_COMPUTE_API_KEY, ANONA_API_KEY only when it holds
-// an Anona Compute key (e2b_..., as the Anona SDKs accept; other values belong
-// to another Anona product), E2B_API_KEY, profile api_key.
-// Dashboard: --web-url, ANONA_COMPUTE_WEB_URL, profile web_url, https://<domain>.
+// an Anona Compute key (ac_... or e2b_..., as the Anona SDKs accept; other
+// values belong to another Anona product), E2B_API_KEY, profile api_key.
+// Dashboard: --web-url, ANONA_COMPUTE_WEB_URL, profile web_url (skipped when
+// a domain comes from the environment, as api_url is), https://<domain>.
 func Resolve(f *File, fl Flags, getenv func(string) string) Settings {
+	s := resolve(f, fl, getenv)
+	// The same resolution without the E2B_* host variables: what the
+	// profile (or the Anona default) would use. A host that only those
+	// variables chose may belong to another provider (the E2B SDK reads the
+	// same names), so an Anona credential must not follow it there.
+	alt := resolve(f, fl, func(k string) string {
+		for _, h := range foreignHostEnv {
+			if k == h {
+				return ""
+			}
+		}
+		return getenv(k)
+	})
+	if NormalizeURL(s.APIURL) != NormalizeURL(alt.APIURL) && !IsPublicURL(s.APIURL, "api."+DefaultDomain) {
+		s.ForeignAPIVar = "E2B_DOMAIN"
+		if v := getenv("E2B_API_URL"); v != "" && v == s.APIURL {
+			s.ForeignAPIVar = "E2B_API_URL"
+		}
+	}
+	s.HomeWebURL = alt.WebURL
+	if NormalizeURL(s.WebURL) != NormalizeURL(alt.WebURL) && !IsPublicURL(s.WebURL, DefaultDomain) {
+		s.ForeignWebVar = "E2B_DOMAIN"
+	}
+	// There is no fixed public sandbox URL (each sandbox has its own host,
+	// envd.URL), so no exemption applies here.
+	if s.SandboxURL != "" && NormalizeURL(s.SandboxURL) != NormalizeURL(alt.SandboxURL) {
+		s.ForeignSandboxVar = "E2B_SANDBOX_URL"
+	}
+	if normHost(s.Domain) != normHost(alt.Domain) && normHost(s.Domain) != DefaultDomain {
+		s.ForeignDomainVar = "E2B_DOMAIN"
+	}
+	return s
+}
+
+// foreignHostEnv are the variables that can point the CLI at another
+// provider's host: the E2B SDK's own names, which a shell set up for E2B
+// itself carries. ANONA_* and ANONA_COMPUTE_* host variables are Anona
+// settings and are trusted with Anona credentials.
+var foreignHostEnv = []string{"E2B_DOMAIN", "E2B_API_URL", "E2B_SANDBOX_URL"}
+
+// normHost lowercases a host name and drops surrounding space and a
+// trailing dot.
+func normHost(h string) string {
+	return strings.TrimSuffix(strings.ToLower(strings.TrimSpace(h)), ".")
+}
+
+// NormalizeURL reduces a URL to scheme://host:port, lowercased, with the
+// default port made explicit and a trailing dot dropped from the host; path,
+// query and user info are dropped. Two URLs that normalise the same reach
+// the same server. A value that does not parse as an absolute URL is
+// returned trimmed and lowercased, so it only matches itself.
+func NormalizeURL(raw string) string {
+	raw = strings.TrimSpace(raw)
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return strings.ToLower(raw)
+	}
+	scheme := strings.ToLower(u.Scheme)
+	port := u.Port()
+	if port == "" {
+		switch scheme {
+		case "https":
+			port = "443"
+		case "http":
+			port = "80"
+		}
+	}
+	return scheme + "://" + net.JoinHostPort(normHost(u.Hostname()), port)
+}
+
+// IsPublicURL reports whether raw is https on host's default port, exactly:
+// a longer host, other port, other scheme or user info pointing elsewhere
+// is not it.
+func IsPublicURL(raw, host string) bool {
+	return NormalizeURL(raw) == "https://"+net.JoinHostPort(host, "443")
+}
+
+// anonaCredential names the credential in use when it is an Anona one (the
+// saved api_key or browser login, or ANONA_COMPUTE_API_KEY or ANONA_API_KEY),
+// for a refusal message; "" for E2B_API_KEY, --api-key or no credential.
+func (s Settings) anonaCredential() string {
+	switch s.KeySource {
+	case "profile":
+		return "your saved anona-compute API key"
+	case "ANONA_COMPUTE_API_KEY", "ANONA_API_KEY":
+		return "your " + s.KeySource
+	case "":
+		if s.Session {
+			return "your saved anona-compute browser login"
+		}
+	}
+	return ""
+}
+
+func (s Settings) keyHint() string {
+	if strings.HasPrefix(s.KeySource, "ANONA_") {
+		return "Use E2B_API_KEY (and unset " + s.KeySource + ") or --api-key for that host"
+	}
+	return "Use E2B_API_KEY or --api-key for that host"
+}
+
+// CredentialRefusal is the reason not to send the credential in use to the
+// resolved API URL or dashboard origin, or "" when it may be sent. It
+// refuses when that credential is an Anona one (anonaCredential) and an
+// E2B_* variable alone chose the host it would go to (other than the public
+// Anona Compute host). E2B_API_KEY and --api-key, which name no Anona
+// setting, and --api-url are always allowed.
+func (s Settings) CredentialRefusal() string {
+	cred := s.anonaCredential()
+	var v, host string
+	switch {
+	case cred == "":
+		return ""
+	case s.KeySource == "" && s.ForeignWebVar != "":
+		// A browser login is exchanged at the dashboard first.
+		v, host = s.ForeignWebVar, s.WebURL
+	case s.ForeignAPIVar != "":
+		v, host = s.ForeignAPIVar, s.APIURL
+	default:
+		return ""
+	}
+	// --api-url moves only the API host: it cannot rescue a browser login,
+	// which is exchanged at the dashboard origin first.
+	other := "ANONA_COMPUTE_DOMAIN or --api-url"
+	if s.KeySource == "" {
+		other = "ANONA_COMPUTE_DOMAIN"
+	}
+	return fmt.Sprintf("%s points at %s, which may be another provider's host; refusing to send %s there. "+
+		"%s, unset %s, or use %s to point anona-compute at another Anona Compute host",
+		v, host, cred, s.keyHint(), v, other)
+}
+
+// SandboxRefusal is the reason not to call the sandbox's envd at base, or ""
+// when it may be called. A call carries the sandbox's access token, the
+// commands and the files, all obtained with the credential in use; with an
+// Anona credential they must not go to a host only E2B_SANDBOX_URL chose, or
+// one built from a domain only E2B_DOMAIN chose (when the API named none:
+// apiDomain false).
+func (s Settings) SandboxRefusal(base string, apiDomain bool) string {
+	cred := s.anonaCredential()
+	var v string
+	switch {
+	case cred == "":
+		return ""
+	case s.SandboxURL != "":
+		v = s.ForeignSandboxVar
+	case !apiDomain:
+		v = s.ForeignDomainVar
+	}
+	if v == "" {
+		return ""
+	}
+	return fmt.Sprintf("%s points at %s, which may be another provider's host; refusing to send an Anona sandbox's access token, commands and files there while %s is in use. "+
+		"Unset %s, or use ANONA_COMPUTE_SANDBOX_URL or ANONA_COMPUTE_DOMAIN to point anona-compute at another Anona Compute host",
+		v, base, strings.TrimPrefix(cred, "your "), v)
+}
+
+func resolve(f *File, fl Flags, getenv func(string) string) Settings {
 	name := first(fl.Profile, getenv("ANONA_COMPUTE_PROFILE"), DefaultProfile)
 	p := f.Profiles[name]
 	s := Settings{Profile: name}
-	s.Domain = first(getenv("ANONA_COMPUTE_DOMAIN"), getenv("ANONA_DOMAIN"), getenv("E2B_DOMAIN"), p.Domain, DefaultDomain)
-	s.APIURL = first(fl.APIURL, getenv("ANONA_COMPUTE_API_URL"), getenv("E2B_API_URL"), p.APIURL, "https://api."+s.Domain)
-	s.APIKey = first(fl.APIKey, getenv("ANONA_COMPUTE_API_KEY"), computeKey(getenv("ANONA_API_KEY")), getenv("E2B_API_KEY"), p.APIKey)
-	s.SandboxURL = first(getenv("ANONA_COMPUTE_SANDBOX_URL"), getenv("E2B_SANDBOX_URL"))
+	envDomain := firstEnv(getenv, domainEnv)
+	s.Domain = first(envDomain, p.Domain, DefaultDomain)
+	profileURL := p.APIURL
+	if envDomain != "" {
+		profileURL = ""
+	}
+	s.APIURL = first(fl.APIURL, firstEnv(getenv, apiURLEnv), profileURL, "https://api."+s.Domain)
+	s.APIKey = first(fl.APIKey, firstEnv(getenv, apiKeyEnv), p.APIKey)
+	switch {
+	case fl.APIKey != "":
+		s.KeySource = "flag"
+	case s.APIKey == "":
+	case firstEnv(getenv, apiKeyEnv) != "":
+		for i, n := range apiKeyEnv.vars {
+			if apiKeyEnv.value(getenv, i) != "" {
+				s.KeySource = n
+				break
+			}
+		}
+	default:
+		s.KeySource = "profile"
+	}
+	s.SandboxURL = firstEnv(getenv, sandboxURLEnv)
 	s.Template = first(p.DefaultTemplate, "base")
-	s.WebURL = strings.TrimRight(first(fl.WebURL, getenv("ANONA_COMPUTE_WEB_URL"), p.WebURL, "https://"+s.Domain), "/")
+	// Like api_url, the profile's web_url gives way to a domain from the
+	// environment.
+	profileWeb := p.WebURL
+	if envDomain != "" {
+		profileWeb = ""
+	}
+	s.WebURL = strings.TrimRight(first(fl.WebURL, getenv("ANONA_COMPUTE_WEB_URL"), profileWeb, "https://"+s.Domain), "/")
 	s.Session = p.Auth == AuthSession
 	s.CredentialStore, s.Org, s.Email = p.CredentialStore, p.Org, p.Email
 	return s
+}
+
+// envSetting is one setting that several environment variables can give, in
+// precedence order.
+type envSetting struct {
+	name string
+	vars []string
+}
+
+var (
+	apiKeyEnv     = envSetting{name: "API key", vars: []string{"ANONA_COMPUTE_API_KEY", "ANONA_API_KEY", "E2B_API_KEY"}}
+	apiURLEnv     = envSetting{name: "API URL", vars: []string{"ANONA_COMPUTE_API_URL", "ANONA_API_URL", "E2B_API_URL"}}
+	domainEnv     = envSetting{name: "domain", vars: []string{"ANONA_COMPUTE_DOMAIN", "ANONA_DOMAIN", "E2B_DOMAIN"}}
+	sandboxURLEnv = envSetting{name: "sandbox URL", vars: []string{"ANONA_COMPUTE_SANDBOX_URL", "E2B_SANDBOX_URL"}}
+)
+
+// value is what variable i contributes to the setting. ANONA_API_KEY counts
+// only when it holds an Anona Compute key (computeKey); the other names are
+// Anona Compute's or E2B's own and count whatever they hold.
+func (e envSetting) value(getenv func(string) string, i int) string {
+	v := getenv(e.vars[i])
+	if e.vars[i] == "ANONA_API_KEY" {
+		v = computeKey(v)
+	}
+	return v
+}
+
+func firstEnv(getenv func(string) string, e envSetting) string {
+	for i := range e.vars {
+		if v := e.value(getenv, i); v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+// Conflict is two or more environment variables giving one setting different
+// values. It never carries the values themselves, which may be secrets.
+type Conflict struct {
+	Setting string   // "API key", "API URL", "domain", "sandbox URL"
+	Used    string   // the variable whose value is used
+	Ignored []string // the variables set to a different value, which lose
+}
+
+// String is the one-line description, without values.
+func (c Conflict) String() string {
+	return fmt.Sprintf("%s: %s are set to different values; using %s, ignoring %s",
+		c.Setting, joinAnd(append([]string{c.Used}, c.Ignored...)), c.Used, joinAnd(c.Ignored))
+}
+
+// Conflicts lists the settings that two environment variables give different
+// values, in a fixed order, at most one per setting. A variable with the same
+// value as the one used is not a conflict, nor is one that does not count
+// (an ANONA_API_KEY that is not an Anona Compute key). A setting given by a
+// flag is skipped: the flag wins, so no variable is used.
+func Conflicts(fl Flags, getenv func(string) string) []Conflict {
+	var out []Conflict
+	for _, e := range []envSetting{apiKeyEnv, apiURLEnv, domainEnv, sandboxURLEnv} {
+		if (e.name == "API key" && fl.APIKey != "") || (e.name == "API URL" && fl.APIURL != "") {
+			continue
+		}
+		c := Conflict{Setting: e.name}
+		var used string
+		for i, name := range e.vars {
+			v := e.value(getenv, i)
+			switch {
+			case v == "":
+			case c.Used == "":
+				c.Used, used = name, v
+			case v != used:
+				c.Ignored = append(c.Ignored, name)
+			}
+		}
+		if len(c.Ignored) > 0 {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+func joinAnd(names []string) string {
+	switch len(names) {
+	case 0:
+		return ""
+	case 1:
+		return names[0]
+	}
+	return strings.Join(names[:len(names)-1], ", ") + " and " + names[len(names)-1]
 }
 
 func computeKey(k string) string {

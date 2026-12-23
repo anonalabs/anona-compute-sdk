@@ -317,7 +317,7 @@ then call those hosts without the credential.`,
 
 func newVaultUnbindCmd(a *app) *cobra.Command {
 	return &cobra.Command{
-		Use:   "unbind <binding-id>",
+		Use:   "unbind BINDING_ID",
 		Short: "Revoke one binding, leaving the secret",
 		Long: `Revoke one binding (DELETE /v1/vault/bindings/{id}).
 
@@ -331,7 +331,7 @@ policy, and sandboxes created under it start with a warning. The requests that
 need it are refused, in those and in running sandboxes; none goes out without
 the credential. To stop new sandboxes from binding the secret in their own
 requests, take the host out of "vault allowed-hosts".`,
-		Args: exactArgs(1, "<binding-id>"),
+		Args: exactArgs(1, "BINDING_ID"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cl, _, err := a.client()
 			if err != nil {
@@ -352,14 +352,14 @@ requests, take the host out of "vault allowed-hosts".`,
 
 func newVaultReconnectCmd(a *app) *cobra.Command {
 	return &cobra.Command{
-		Use:   "reconnect <binding-id>",
+		Use:   "reconnect BINDING_ID",
 		Short: "Make a revoked binding work again (owners and admins)",
 		Long: `Make a revoked binding work again (POST /v1/vault/bindings/{id}/reconnect).
 
 It works again for everything it covered, in the sandboxes already running too.
 Needs an owner or admin login: an API key cannot undo a revoke. "vault list"
 prints the IDs of revoked bindings.`,
-		Args: exactArgs(1, "<binding-id>"),
+		Args: exactArgs(1, "BINDING_ID"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cl, _, err := a.client()
 			if err != nil {

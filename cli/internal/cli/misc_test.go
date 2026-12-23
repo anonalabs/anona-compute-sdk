@@ -3,6 +3,8 @@ package cli_test
 import (
 	"strings"
 	"testing"
+
+	"github.com/anonalabs/anona-compute-sdk/cli/internal/fakee2b"
 )
 
 // A desktop or DOM view of a sandbox whose template has no desktop is
@@ -222,5 +224,69 @@ func TestPreviewPrivateTellsTheTruthOnAPublicSandbox(t *testing.T) {
 	if strings.Contains(r.stdout, "is now private") || !strings.Contains(r.stdout, "STILL reachable by anyone") ||
 		!strings.Contains(r.stdout, "allowPublicTraffic") {
 		t.Fatalf("public sandbox: %q", r.stdout)
+	}
+}
+
+// A preview link on a sandbox that allows public traffic says, on stderr, that
+// every port is already open; on a private sandbox it says nothing extra.
+func TestPreviewLinkNotesAPublicSandbox(t *testing.T) {
+	e := newEnv(t)
+	id := e.srv.AddSandbox("base")
+
+	r := e.must("preview", id, "3000")
+	if strings.Contains(r.stderr, "already public") {
+		t.Fatalf("private sandbox: unexpected note %q", r.stderr)
+	}
+
+	e.srv.SetAllowPublic(id, true)
+	r = e.must("preview", id, "3000")
+	if !strings.Contains(r.stdout, "https://") {
+		t.Fatalf("public sandbox: no link on stdout: %q", r.stdout)
+	}
+	if strings.Contains(r.stdout, "already public") {
+		t.Fatalf("public sandbox: note on stdout: %q", r.stdout)
+	}
+	if !strings.Contains(r.stderr, "every port you serve in this sandbox is already public") ||
+		!strings.Contains(r.stderr, "--revoke does not close any port") ||
+		!strings.Contains(r.stderr, `{"allowPublicTraffic": false}`) {
+		t.Fatalf("public sandbox: stderr %q", r.stderr)
+	}
+
+	// JSON output stays clean and does not read access at all.
+	before := len(e.srv.Requests())
+	r = e.must("preview", id, "3000", "--json")
+	if strings.Contains(r.stderr, "already public") {
+		t.Fatalf("json: note on stderr %q", r.stderr)
+	}
+	for _, q := range e.srv.Requests()[before:] {
+		if strings.HasSuffix(q.Path, "/access") {
+			t.Fatalf("json: sent %s %s", q.Method, q.Path)
+		}
+	}
+}
+
+// A failed access read leaves the link and the exit code alone and adds no note.
+func TestPreviewLinkSurvivesAFailedAccessRead(t *testing.T) {
+	for _, status := range []int{403, 500} {
+		e := newEnv(t)
+		id := e.srv.AddSandbox("base")
+		e.srv.SetAllowPublic(id, true)
+		e.srv.InjectFault(fakee2b.Fault{Method: "GET", Path: "/v1/sandboxes/" + id + "/access", Status: status, Times: 100})
+		r := e.run("preview", id, "3000")
+		if r.code != 0 || !strings.Contains(r.stdout, "https://") {
+			t.Fatalf("access %d: exit %d stdout %q stderr %q", status, r.code, r.stdout, r.stderr)
+		}
+		if strings.Contains(r.stderr, "already public") {
+			t.Fatalf("access %d: note despite failed read: %q", status, r.stderr)
+		}
+		sent := false
+		for _, q := range e.srv.Requests() {
+			if q.Method == "GET" && strings.HasSuffix(q.Path, "/access") {
+				sent = true
+			}
+		}
+		if !sent {
+			t.Fatalf("access %d: access was never read", status)
+		}
 	}
 }

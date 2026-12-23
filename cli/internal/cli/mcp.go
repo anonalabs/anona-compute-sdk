@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -56,6 +57,12 @@ exactly what you can. A viewer (or --read-only) gets the read-only tools only.`,
 			if err != nil {
 				return err
 			}
+			// The create, resume and fork tools wait for capacity as those
+			// commands do (ANONA_COMPUTE_CAPACITY_WAIT, else 10 minutes), with
+			// the progress line on stderr, which is not the MCP stream. The
+			// client applies the long wait to those requests only, so every
+			// other tool still fails fast on a capacity answer.
+			a.waitForCapacity(cl, envDuration(capacityWaitEnv, api.DefaultCapacityWait), &sync.Mutex{})
 			cfg, err := a.mcpConfig(cl, s, readOnly)
 			if err != nil {
 				return err
@@ -83,9 +90,7 @@ func (a *app) mcpConfig(cl *api.Client, s config.Settings, readOnly bool) (mcpse
 		Runners:  a.runnersEnabled(),
 		Version:  a.version,
 		Envd: func(id, token, version string, domain *string, user string) *envd.Client {
-			ec := a.envdClient(s, id, token, version, domain, user)
-			ec.HTTP = &http.Client{}
-			return ec
+			return a.envdClient(s, id, token, version, domain, user)
 		},
 		SSH: func(ctx context.Context, id string) (*mcpserver.SSHConfig, error) {
 			f, err := a.prepareSSH(cl, id)

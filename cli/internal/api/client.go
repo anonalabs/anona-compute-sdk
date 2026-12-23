@@ -25,10 +25,23 @@ type Error struct {
 	// quote to support; empty when the response had none.
 	RequestID string `json:"-"`
 	// OutcomeUnknown is set on a request that was not retried because it is
-	// not replayable and a 502, 503 or 504 arrived without Should-Retry: the
-	// request may have been carried out (a sandbox may exist and be billed),
-	// so the caller must check before sending it again.
+	// not replayable and a 502, 503 or 504 arrived without Should-Retry, or
+	// because a sandbox create or fork got a 504 the server did not mark
+	// Should-Retry: true (the gateway's own "did not answer in time; the
+	// outcome is unknown" answer, whose error_code sandbox_create_failed it
+	// shares with a 500). The request may have been carried out (a sandbox
+	// may exist and be billed), so the caller must check before sending it
+	// again. A keyed create or fork (IdempotencyKey set) is also flagged when
+	// its retries ran out on the keyed form of that 504 (Should-Retry: true)
+	// or on a 409 idempotency_in_progress, and on a 422
+	// idempotency_outcome_unknown.
 	OutcomeUnknown bool `json:"-"`
+	// IdempotencyKey is the Idempotency-Key the failed request carried (every
+	// create and fork has one), or "". Sending the same request again with it
+	// returns the first one's sandbox instead of starting another.
+	IdempotencyKey string `json:"-"`
+	// retried says the request was sent more than once before this answer.
+	retried bool
 }
 
 // newError is the Error for a non-success response whose body is data.
@@ -65,7 +78,16 @@ func (e *Error) Error() string {
 	} else {
 		s = fmt.Sprintf("%s (HTTP %d)", msg, e.Status)
 	}
-	if e.OutcomeUnknown {
+	switch {
+	case e.OutcomeUnknown && e.ErrorCode == CodeIdempotencyOutcomeUnknown:
+		s += "; a sandbox may have started: list your sandboxes before trying again with a new idempotency key"
+	case e.OutcomeUnknown && e.IdempotencyKey != "" && e.retried:
+		s += "; still unsettled after retrying, so it may have been carried out: list your sandboxes, or send it again with idempotency key " +
+			e.IdempotencyKey + " to get what it started instead of starting more"
+	case e.OutcomeUnknown && e.IdempotencyKey != "":
+		s += "; not retried, because it may already have been carried out: list your sandboxes, or send it again with idempotency key " +
+			e.IdempotencyKey + " to get what it started instead of starting more"
+	case e.OutcomeUnknown:
 		s += "; not retried, because it may already have been carried out: check (for a create, list your sandboxes) before trying again"
 	}
 	return s
@@ -133,6 +155,12 @@ type Client struct {
 	// ordinary maxRetries / maxRetryElapsed budget would give up while the
 	// host it waits for is still starting. Zero means DefaultCapacityWait; a
 	// negative value turns the longer wait off.
+	//
+	// Only a request that starts a sandbox waits this long: a create, a
+	// resume (ConnectSandbox) and a fork. Every other request keeps the
+	// short budget whatever this says, because the gateway can answer any
+	// request with a capacity 503 (its database pool is full, say), and a
+	// list or a delete must not hang for minutes on it.
 	CapacityWait time.Duration
 	// OnCapacityWait, when set, is told before each capacity wait: the error
 	// code, how long until the next try and how long it has waited so far.
@@ -160,6 +188,13 @@ var capacityCodes = map[string]bool{
 	"sandbox_engine_starting":      true,
 	"sandbox_size_preparing":       true,
 	"spot_capacity_pending":        true,
+}
+
+// TeamInactive reports a 403 for a team that is not active (error_code
+// tenant_suspended, tenant_frozen, tenant_past_due, tenant_closed): the
+// credential was accepted, so a new one does not help.
+func TeamInactive(err error) bool {
+	return StatusOf(err) == http.StatusForbidden && strings.HasPrefix(CodeOf(err), "tenant_")
 }
 
 // isCapacityWait reports a response the gateway marked retryable because
@@ -349,6 +384,16 @@ func (c *Client) doReplayable(ctx context.Context, method, path string, query ur
 	return c.send(ctx, true, method, path, query, body, out, okStatus...)
 }
 
+// startsSandboxKey marks a request context as one that starts a sandbox
+// (create, resume, fork): the only requests the long capacity wait applies to.
+type startsSandboxKey struct{}
+
+func startsSandbox(ctx context.Context) context.Context {
+	return context.WithValue(ctx, startsSandboxKey{}, true)
+}
+
+func isStartsSandbox(ctx context.Context) bool { return ctx.Value(startsSandboxKey{}) != nil }
+
 // lifecycleKey marks a request context as one of the long lifecycle calls
 // that LifecycleTimeout covers.
 type lifecycleKey struct{}
@@ -394,11 +439,14 @@ func (c *Client) send(ctx context.Context, replayable bool, method, path string,
 	if rnd == nil {
 		rnd = rand.Float64
 	}
+	idemKey := idempotencyKeyOf(ctx)
 	var resp *http.Response
 	var data []byte
 	retries := 0
 	start := now()
+	attempts := 0
 	for attempt := 0; ; attempt++ {
+		attempts++
 		var rd io.Reader
 		if body != nil {
 			rd = bytes.NewReader(payload)
@@ -424,6 +472,11 @@ func (c *Client) send(ctx context.Context, replayable bool, method, path string,
 		if c.UserAgent != "" {
 			req.Header.Set("User-Agent", c.UserAgent)
 		}
+		if idemKey != "" {
+			// The same key on every attempt, with the same payload bytes:
+			// the server answers a retry from the first attempt's record.
+			req.Header.Set(IdempotencyHeader, idemKey)
+		}
 		resp, err = hc.Do(req)
 		if err == nil {
 			data, err = io.ReadAll(io.LimitReader(resp.Body, 64<<20))
@@ -441,7 +494,7 @@ func (c *Client) send(ctx context.Context, replayable bool, method, path string,
 			c.Refresh()
 			continue
 		}
-		if code, ok := isCapacityWait(resp, data); ok && c.capacityWait() > 0 {
+		if code, ok := isCapacityWait(resp, data); ok && isStartsSandbox(ctx) && c.capacityWait() > 0 {
 			elapsed := now().Sub(start)
 			if remaining := c.capacityWait() - elapsed; remaining > 0 {
 				d := min(capacityJitter(capacityRetryDelay(resp.Header.Get("Retry-After"), remaining), rnd), remaining)
@@ -475,7 +528,27 @@ func (c *Client) send(ctx context.Context, replayable bool, method, path string,
 	}
 	if !ok {
 		e := newError(resp, data)
-		if _, present := shouldRetryHeader(resp); !present && !replayable && isUpstreamFailure(resp.StatusCode) {
+		e.IdempotencyKey = idemKey
+		e.retried = attempts > 1
+		retry, present := shouldRetryHeader(resp)
+		keyed := idemKey != "" && !replayable && isStartsSandbox(ctx)
+		switch {
+		case !present && !replayable && isUpstreamFailure(resp.StatusCode):
+			e.OutcomeUnknown = true
+		case !replayable && isStartsSandbox(ctx) && resp.StatusCode == http.StatusGatewayTimeout && !retry:
+			// A create or fork the gateway gave up waiting on: it says
+			// Should-Retry: false because the sandbox may still start. A
+			// server that predates keyed retries says so with a key too.
+			e.OutcomeUnknown = true
+		case keyed && resp.StatusCode == http.StatusGatewayTimeout:
+			// The keyed form of the same answer says Should-Retry: true,
+			// and the retries above ran out before it settled.
+			e.OutcomeUnknown = true
+		case keyed && e.ErrorCode == CodeIdempotencyInProgress:
+			// The first attempt is still unsettled on the server.
+			e.OutcomeUnknown = true
+		case keyed && e.ErrorCode == CodeIdempotencyOutcomeUnknown:
+			// The server never recorded a result and will not run it again.
 			e.OutcomeUnknown = true
 		}
 		return resp, e
@@ -492,9 +565,12 @@ func sandboxPath(id string, suffix string) string {
 	return "/sandboxes/" + url.PathEscape(id) + suffix
 }
 
-// CreateSandbox calls POST /v2/sandboxes (201 → Sandbox).
+// CreateSandbox calls POST /v2/sandboxes (201 → Sandbox). It sends the
+// Idempotency-Key from ctx (WithIdempotencyKey), or a new one, and reuses it
+// on every retry, so a retry after an unknown outcome returns the sandbox the
+// first attempt started rather than a second one.
 func (c *Client) CreateSandbox(ctx context.Context, req NewSandboxV2) (*Sandbox, error) {
-	ctx = lifecycleCall(ctx)
+	ctx = ensureIdempotencyKey(startsSandbox(lifecycleCall(ctx)))
 	var out Sandbox
 	if _, err := c.do(ctx, http.MethodPost, "/v2/sandboxes", nil, req, &out, http.StatusCreated); err != nil {
 		return nil, err
@@ -583,7 +659,7 @@ func (c *Client) PauseSandbox(ctx context.Context, id string, memory bool) (alre
 // ConnectSandboxV2{timeout}. It resumes a paused sandbox (201) or returns
 // a running one (200).
 func (c *Client) ConnectSandbox(ctx context.Context, id string, timeoutSec int32) (sb *Sandbox, resumed bool, err error) {
-	ctx = lifecycleCall(ctx)
+	ctx = startsSandbox(lifecycleCall(ctx))
 	var out Sandbox
 	var body any
 	if timeoutSec != 0 {
@@ -604,9 +680,11 @@ func (c *Client) SetTimeout(ctx context.Context, id string, timeoutSec int32) er
 }
 
 // ForkSandbox calls POST /sandboxes/{sandboxID}/fork with
-// SandboxForkRequest{count, timeout} (201 → []SandboxForkResult).
+// SandboxForkRequest{count, timeout} (201 → []SandboxForkResult). Like
+// CreateSandbox it sends one Idempotency-Key, covering every copy, on every
+// attempt.
 func (c *Client) ForkSandbox(ctx context.Context, id string, count int32, timeoutSec *int32) ([]SandboxForkResult, error) {
-	ctx = lifecycleCall(ctx)
+	ctx = ensureIdempotencyKey(startsSandbox(lifecycleCall(ctx)))
 	body := map[string]int32{"count": count}
 	if timeoutSec != nil {
 		body["timeout"] = *timeoutSec
