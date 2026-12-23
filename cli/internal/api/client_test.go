@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -443,5 +444,42 @@ func TestNewErrorRequestID(t *testing.T) {
 	resp.Header.Set("X-Request-Id", "req-hdr")
 	if e := newError(resp, body); e.RequestID != "req-hdr" {
 		t.Fatalf("header first: %+v", e)
+	}
+}
+
+// outcomeServer answers every request with status, Should-Retry: false and
+// error_code sandbox_create_failed, as the gateway does when it gave up
+// waiting on a create (504) or the create failed outright (500).
+func outcomeServer(t *testing.T, status int) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Should-Retry", "false")
+		w.WriteHeader(status)
+		_, _ = io.WriteString(w, `{"code":`+strconv.Itoa(status)+`,"error_code":"sandbox_create_failed","message":"the outcome is unknown"}`)
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+// The gateway's own unknown-outcome answer to a create or a fork is a 504
+// with Should-Retry: false: the sandbox may still start. It is flagged, and
+// an ordinary failure with the same error_code is not.
+func TestCreateAndFork504AreOutcomeUnknown(t *testing.T) {
+	ctx := context.Background()
+	c := &Client{BaseURL: outcomeServer(t, http.StatusGatewayTimeout).URL, sleep: noSleep}
+	var e *Error
+	if _, err := c.CreateSandbox(ctx, NewSandboxV2{}); !errors.As(err, &e) || !e.OutcomeUnknown {
+		t.Errorf("create 504: %v, want OutcomeUnknown", err)
+	}
+	if _, err := c.ForkSandbox(ctx, "sbx", 1, nil); !errors.As(err, &e) || !e.OutcomeUnknown {
+		t.Errorf("fork 504: %v, want OutcomeUnknown", err)
+	}
+	// A resume is safe to repeat: its outcome is never in doubt that way.
+	if _, _, err := c.ConnectSandbox(ctx, "sbx", 300); !errors.As(err, &e) || e.OutcomeUnknown {
+		t.Errorf("resume 504: %v, want no OutcomeUnknown", err)
+	}
+	c500 := &Client{BaseURL: outcomeServer(t, http.StatusInternalServerError).URL, sleep: noSleep}
+	if _, err := c500.CreateSandbox(ctx, NewSandboxV2{}); !errors.As(err, &e) || e.OutcomeUnknown {
+		t.Errorf("create 500: %v, want no OutcomeUnknown", err)
 	}
 }

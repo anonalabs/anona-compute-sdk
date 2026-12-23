@@ -1,11 +1,24 @@
 package cli
 
 import (
+	"context"
+	"fmt"
 	"strconv"
 	"time"
 
 	"github.com/spf13/cobra"
+
+	"github.com/anonalabs/anona-compute-sdk/cli/internal/api"
 )
+
+// publicSandboxNote is printed after a link is made on a sandbox whose ports
+// are all public; the dashboard's Share preview panel says the same.
+const publicSandboxNote = "note: every port you serve in this sandbox is already public to anyone with its address. " +
+	"A signed link adds nothing, and --revoke does not close any port.\n" +
+	"To keep ports private, create the sandbox with --network-file holding {\"allowPublicTraffic\": false}; a running sandbox cannot be switched.\n"
+
+// accessNoteTimeout bounds the access read behind publicSandboxNote.
+const accessNoteTimeout = 3 * time.Second
 
 func newPreviewCmd(a *app) *cobra.Command {
 	var ttl time.Duration
@@ -68,7 +81,7 @@ ports private.
 				}
 				s, err := cl.SetPortPublic(a.ctx, id, port, public)
 				if err != nil {
-					return err
+					return explainPortError(err)
 				}
 				if a.json() {
 					a.emit(s)
@@ -102,12 +115,32 @@ ports private.
 			}
 			a.printf("%s\n", l.URL)
 			a.logf("port %d of %s, valid until %s\n", port, id, l.ExpiresAt)
+			// On a sandbox that allows public traffic the link gates nothing.
+			// Reading access is a note, not a step: a failure (a key without
+			// sandboxes:read, say) prints nothing more.
+			// Bounded so a slow gateway cannot hold up a link already printed.
+			actx, cancel := context.WithTimeout(a.ctx, accessNoteTimeout)
+			acc, err := cl.Access(actx, id)
+			cancel()
+			if err == nil && acc.AllowPublicTraffic {
+				a.logf("%s", publicSandboxNote)
+			}
 			return nil
 		},
 	}
 	c.Flags().DurationVar(&ttl, "ttl", 0, "link lifetime, 1m to 24h (default 1h)")
 	c.Flags().BoolVar(&revoke, "revoke", false, "revoke every preview link and live-view token of the sandbox")
-	c.Flags().BoolVar(&public, "public", false, "make the port public (paid plans; Free keeps ports private) instead of printing a link")
+	c.Flags().BoolVar(&public, "public", false, "make the port public (paid plans; with an API key it needs the sandboxes:network scope) instead of printing a link")
 	c.Flags().BoolVar(&private, "private", false, "make the port private again")
 	return c
+}
+
+// explainPortError adds what to do to a refused --public; the gateway's own
+// message stays first.
+func explainPortError(err error) error {
+	if api.StatusOf(err) == 403 && api.CodeOf(err) == "network_scope_required" {
+		return fmt.Errorf("%w\nMaking a port public needs the sandboxes:network scope as well as sandboxes:use, and this API key does not have it. "+
+			"Making a port private, or printing a preview link, needs only sandboxes:use. To publish, use a key with that scope (or full access), or sign in with `anona-compute login`.", err)
+	}
+	return err
 }

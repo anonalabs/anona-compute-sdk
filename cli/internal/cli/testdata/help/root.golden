@@ -1,10 +1,16 @@
 anona-compute manages Anona Compute sandboxes through the E2B-compatible API.
 
-Configuration comes from flags, then the environment (the API key from
-ANONA_COMPUTE_API_KEY, then ANONA_API_KEY when it holds an ac_ or e2b_ key,
-then E2B_API_KEY; ANONA_COMPUTE_DOMAIN, ANONA_DOMAIN or E2B_DOMAIN,
-ANONA_COMPUTE_API_URL or E2B_API_URL), then the profile in $XDG_CONFIG_HOME/anona-compute/config.toml.
-anona-compute doctor checks the whole chain.
+Configuration comes from flags, then the environment (ANONA_COMPUTE_*, then
+ANONA_*, then E2B_*), then the profile in
+$XDG_CONFIG_HOME/anona-compute/config.toml, then defaults:
+  API key  ANONA_COMPUTE_API_KEY, ANONA_API_KEY (only an ac_ or e2b_ key),
+           E2B_API_KEY
+  domain   ANONA_COMPUTE_DOMAIN, ANONA_DOMAIN, E2B_DOMAIN
+  API URL  ANONA_COMPUTE_API_URL, ANONA_API_URL, E2B_API_URL; else the
+           profile's api_url, unless a domain comes from the environment;
+           else https://api.DOMAIN
+When two of these variables give one setting different values, a warning on
+stderr names the one used. anona-compute doctor checks the whole chain.
 
 JSON output:
   --json (or -o json) prints JSON on stdout. A list command (list, ps,
@@ -20,11 +26,14 @@ JSON output:
 
 Exit codes:
   0    success
-  1    general error
+  1    general error, including a 403 network_ceiling (your team's network
+       settings refuse the request)
   2    usage error (bad flag, argument or value)
   3    not signed in, or the credential was refused (HTTP 401/403)
   4    not found (HTTP 404)
-  5    plan limit or rate limit (HTTP 429, or error_code plan_limit_exceeded)
+  5    plan limit, quota, credit or rate limit (HTTP 402 or 429, or a plan or
+       quota error_code at any status: plan_limit_exceeded, credit_exhausted,
+       sandbox_quota_exceeded, public_ports_paid_only, rate_limited)
   6    ask-help only: nobody answered before --wait, or the request expired
   exec and run pass the remote command's exit status through unchanged
   (0-255; 130 after Ctrl-C) and exit 125 when anona-compute itself failed,
@@ -83,7 +92,7 @@ Available Commands:
 
 Flags:
       --api-key string             API key (env ANONA_COMPUTE_API_KEY, ANONA_API_KEY, E2B_API_KEY)
-      --api-url string             API URL (env ANONA_COMPUTE_API_URL, E2B_API_URL; default https://api.DOMAIN, where DOMAIN is ANONA_COMPUTE_DOMAIN, ANONA_DOMAIN or E2B_DOMAIN, else compute.anonalabs.com)
+      --api-url string             API URL (env ANONA_COMPUTE_API_URL, ANONA_API_URL, E2B_API_URL; default https://api.DOMAIN, where DOMAIN is ANONA_COMPUTE_DOMAIN, ANONA_DOMAIN or E2B_DOMAIN, else compute.anonalabs.com)
   -h, --help                       help for anona-compute
       --json                       JSON output on stdout (same as -o json)
   -o, --output string              output format: text or json (default "text")

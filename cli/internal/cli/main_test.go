@@ -65,8 +65,9 @@ func (e *env) environ() []string {
 		"XDG_CONFIG_HOME":       e.cfgDir,
 		"ANONA_COMPUTE_API_URL": e.url,
 		"ANONA_COMPUTE_API_KEY": testKey,
-		// The SDK's envd URL override; the fake serves envd on the same port.
-		"E2B_SANDBOX_URL": e.url,
+		// The envd URL override (an Anona name: E2B_SANDBOX_URL with an Anona
+		// key is refused); the fake serves envd on the same port.
+		"ANONA_COMPUTE_SANDBOX_URL": e.url,
 	}
 	for k, v := range e.extra {
 		if v == "" {

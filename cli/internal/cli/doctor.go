@@ -63,6 +63,9 @@ func newDoctorCmd(a *app) *cobra.Command {
   config     which profile and config file are used, and where the credential
              comes from (--api-key, ANONA_COMPUTE_API_KEY, ANONA_API_KEY or E2B_API_KEY, the
              config file, or a browser login in the keychain or credentials.json)
+  env        one line per setting that two environment variables give
+             different values (ANONA_API_KEY and E2B_API_KEY, say), only when
+             there is one: which is used and which is ignored, never the values
   api        Anona Compute answers at the API URL (GET /healthz), and how fast
   auth       Anona Compute accepts the credential (as whoami checks it)
   templates  the built-in templates can be listed from the template catalog
@@ -123,6 +126,8 @@ func (a *app) doctor() []doctorCheck {
 		skip("api", "auth", "templates")
 		return append(out, a.sshCheck())
 	}
+	// Reported here as a check line, not as the stderr warning.
+	a.envWarned = true
 	s, _ := a.settings()
 	p, inFile := f.Profiles[s.Profile]
 	src, haveCred := a.credentialSource(s, p)
@@ -140,11 +145,25 @@ func (a *app) doctor() []doctorCheck {
 	default:
 		add(doctorCheck{Check: "config", Status: "ok", Detail: detail})
 	}
+	for _, c := range config.Conflicts(a.flags(), a.getenv) {
+		add(doctorCheck{Check: "env", Status: "warn", Detail: c.String()})
+	}
+	// A saved credential every other command refuses to send (an E2B_*
+	// variable alone chose the host) is reported here, not sent and not a
+	// failure: the environment may be set up for E2B itself.
+	refused := false
+	if msg := s.CredentialRefusal(); haveCred && msg != "" {
+		add(doctorCheck{Check: "env", Status: "warn", Detail: msg})
+		refused = true
+	}
+	if msg := s.SandboxRefusal(s.SandboxURL, true); haveCred && msg != "" {
+		add(doctorCheck{Check: "env", Status: "warn", Detail: msg})
+	}
 
 	// api: /healthz is on the gateway's public listener and needs no
 	// credential. (/readyz and /enginez are on the admin listener, port
 	// 8090, which is not reachable from outside.)
-	hc := &http.Client{Timeout: 10 * time.Second}
+	hc := sameHostRedirects(&http.Client{Timeout: 10 * time.Second})
 	if t := a.reqTimeout.explicit(); t > 0 {
 		hc.Timeout = t
 	}
@@ -171,6 +190,11 @@ func (a *app) doctor() []doctorCheck {
 	add(doctorCheck{Check: "api", Status: "ok", Detail: apiDetail, LatencyMS: &ms})
 
 	// auth
+	if refused {
+		add(doctorCheck{Check: "auth", Status: "skip", Detail: "not checked: the saved credential is not sent to that host (see env)"})
+		add(doctorCheck{Check: "templates", Status: "skip", Detail: "not checked: the saved credential is not sent to that host (see env)"})
+		return append(out, a.sshCheck())
+	}
 	if !haveCred {
 		skip("auth", "templates")
 		return append(out, a.sshCheck())
@@ -184,7 +208,11 @@ func (a *app) doctor() []doctorCheck {
 		if exitCodeFor(err) == ExitAuth {
 			hint = ": sign in again with `anona-compute login`, or check the API key"
 		}
-		add(doctorCheck{Check: "auth", Status: "fail", Detail: "Anona Compute refused the credential: " + errWithRequest(err) + hint})
+		detail := "Anona Compute refused the credential: " + errWithRequest(err) + hint
+		if api.TeamInactive(err) {
+			detail = "the credential is valid but the team is not active: " + errWithRequest(err)
+		}
+		add(doctorCheck{Check: "auth", Status: "fail", Detail: detail})
 		skip("templates")
 		return append(out, a.sshCheck())
 	}
@@ -261,7 +289,7 @@ func (a *app) checkAuth(cl *api.Client) error {
 		return err
 	}
 	_, _, err := cl.ListSandboxes(a.ctx, apiListOne)
-	if api.StatusOf(err) == http.StatusForbidden {
+	if api.StatusOf(err) == http.StatusForbidden && !api.TeamInactive(err) {
 		return nil // a valid key without the sandboxes scope
 	}
 	return err

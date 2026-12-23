@@ -288,3 +288,48 @@ func TestOtherRetryable503KeepsTheShortBudget(t *testing.T) {
 		t.Errorf("requests = %d, want %d", got, maxRetries+1)
 	}
 }
+
+// The gateway can answer any request with a capacity 503 (its database pool
+// is full, say). Only a request that starts a sandbox waits for minutes; a
+// GET keeps the short budget even on a client whose CapacityWait is set, and
+// is told nothing about a capacity wait.
+func TestCapacityWaitOnlyForRequestsThatStartASandbox(t *testing.T) {
+	var requests int32
+	srv := capacityServer(t, 1000, "sandbox_capacity_unavailable", "true", &requests)
+	progress := 0
+	c := &Client{BaseURL: srv.URL, HTTP: srv.Client(), sleep: noSleep, now: steppingClock(time.Second), CapacityWait: 10 * time.Minute,
+		OnCapacityWait: func(string, time.Duration, time.Duration) { progress++ }}
+	if _, err := c.GetSandbox(context.Background(), "sbx"); err == nil {
+		t.Fatal("expected the capacity error after the short budget")
+	}
+	if got := atomic.LoadInt32(&requests); got != maxRetries+1 {
+		t.Errorf("requests = %d, want %d (the short budget)", got, maxRetries+1)
+	}
+	if progress != 0 {
+		t.Errorf("capacity progress reported %d times for a GET, want 0", progress)
+	}
+}
+
+// A fork starts sandboxes, so it waits for capacity as a create does.
+func TestForkWaitsForCapacity(t *testing.T) {
+	var requests int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if atomic.AddInt32(&requests, 1) <= 6 {
+			w.Header().Set("Should-Retry", "true")
+			w.Header().Set("Retry-After", "30")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = io.WriteString(w, `{"code":503,"error_code":"sandbox_capacity_unavailable","message":"no capacity yet"}`)
+			return
+		}
+		w.WriteHeader(http.StatusCreated)
+		_, _ = io.WriteString(w, `[{"sandbox":{"sandboxID":"fork1"}}]`)
+	}))
+	t.Cleanup(srv.Close)
+	c := &Client{BaseURL: srv.URL, HTTP: srv.Client(), sleep: noSleep, now: steppingClock(30 * time.Second)}
+	if _, err := c.ForkSandbox(context.Background(), "sbx", 1, nil); err != nil {
+		t.Fatalf("ForkSandbox: %v (a capacity hold must outlast 3 retries / 60s)", err)
+	}
+	if got := atomic.LoadInt32(&requests); got != 7 {
+		t.Errorf("requests = %d, want 7", got)
+	}
+}

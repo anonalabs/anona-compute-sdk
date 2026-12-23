@@ -61,7 +61,19 @@ func (a *app) forgetSession(s config.Settings, p *config.Profile, revoke bool) (
 	}
 	secret, lerr := st.Load(p.CredentialStore, s.Profile)
 	if lerr == nil {
-		auth.ClearTokenCache(filepath.Join(filepath.Dir(st.FilePath), "token-cache.json"), s.WebURL, secret)
+		cache := filepath.Join(filepath.Dir(st.FilePath), "token-cache.json")
+		auth.ClearTokenCache(cache, s.WebURL, secret)
+		if s.HomeWebURL != "" && s.HomeWebURL != s.WebURL {
+			// The token was minted at the profile's dashboard, not the one
+			// an E2B_* variable points at now.
+			auth.ClearTokenCache(cache, s.HomeWebURL, secret)
+		}
+	}
+	if revoke && lerr == nil && s.ForeignWebVar != "" {
+		// Revoking sends the session secret to the dashboard origin, which
+		// an E2B_* variable alone chose (config.Settings.CredentialRefusal).
+		return false, &exitError{code: ExitAuth, err: fmt.Errorf("%s points at %s, which may be another provider's host; refusing to send your saved anona-compute browser login there to revoke it "+
+			"(nothing was removed; unset %s and retry, or delete it locally with `anona-compute logout --local`)", s.ForeignWebVar, s.WebURL, s.ForeignWebVar)}
 	}
 	if revoke && lerr == nil {
 		ctx, cancel := context.WithTimeout(a.ctx, 15*time.Second)
@@ -102,9 +114,16 @@ invalid key is still saved, and the command exits 3; --no-verify skips the
 check).
 
 The dashboard is --web-url, else ANONA_COMPUTE_WEB_URL, else the profile's web_url,
-else https://<domain>.`,
+else https://<domain>.
+
+A host that only E2B_DOMAIN or E2B_API_URL chose (other than
+compute.anonalabs.com) is refused, as every command refuses to send an Anona
+credential there: those variables may be set for E2B itself.`,
 		Args: noArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := a.loginHostCheck(withKey); err != nil {
+				return err
+			}
 			if withKey {
 				return a.loginWithKey(!noVerify)
 			}
@@ -118,6 +137,27 @@ else https://<domain>.`,
 	f.StringVar(&org, "org", "", "organization slug to act in (default: the one picked in the browser)")
 	f.StringVar(&a.webURL, "web-url", "", "dashboard URL (env ANONA_COMPUTE_WEB_URL; default https://<domain>)")
 	return c
+}
+
+// loginHostCheck refuses a login whose host only E2B_DOMAIN or E2B_API_URL
+// chose (config.Settings.CredentialRefusal's rule): those are the E2B
+// SDK's names, so the host may be another provider's, and a login there
+// would sign in to it (the device flow) or send it the key being saved
+// (--with-api-key). Nothing is contacted or saved.
+func (a *app) loginHostCheck(withKey bool) error {
+	s, err := a.settings()
+	if err != nil {
+		return err
+	}
+	v, host, flag := s.ForeignWebVar, s.WebURL, "--web-url"
+	if withKey {
+		v, host, flag = s.ForeignAPIVar, s.APIURL, "--api-url"
+	}
+	if v == "" {
+		return nil
+	}
+	return &exitError{code: ExitAuth, err: fmt.Errorf("%s points at %s, which may be another provider's host; refusing to log in there. "+
+		"Unset %s, or use ANONA_COMPUTE_DOMAIN or %s to point anona-compute at another Anona Compute host", v, host, v, flag)}
 }
 
 func (a *app) loginWithKey(verify bool) error {
@@ -227,13 +267,13 @@ func (a *app) envKeyName() string {
 // gateway has no account endpoint for keys: a one-item list is the cheapest
 // call every key may make), and names its team when the key may read usage.
 func (a *app) verifyKey(apiURL, key string) (team string, err error) {
-	hc := &http.Client{Timeout: 15 * time.Second}
+	hc := sameHostRedirects(&http.Client{Timeout: 15 * time.Second})
 	if t := a.reqTimeout.explicit(); t > 0 {
 		hc.Timeout = t
 	}
 	cl := &api.Client{BaseURL: apiURL, APIKey: key, UserAgent: a.userAgent(), HTTP: hc}
 	if _, _, err := cl.ListSandboxes(a.ctx, apiListOne); err != nil {
-		if api.StatusOf(err) == http.StatusForbidden {
+		if api.StatusOf(err) == http.StatusForbidden && !api.TeamInactive(err) {
 			// The key is real: it only lacks the scope to list sandboxes.
 			return "", nil
 		}

@@ -5,17 +5,28 @@ Like create, a fork is not retried on a 502, 503 or 504 unless the server
 says Should-Retry: true, because the forks may already exist: list your
 sandboxes before forking again.
 
+A fork is sent with one idempotency key, covering every copy, and its retries
+reuse it. If the outcome is still unknown when the command gives up, it says
+so and prints the key: rerun the same command with --idempotency-key KEY to
+get the same forks instead of new ones.
+
+When the server has no capacity yet (a host is starting, or the sandbox
+server is waking), a fork waits up to --capacity-wait (10 minutes by default)
+and prints a progress line on stderr each time it retries.
+
 Usage:
   anona-compute fork SANDBOX_ID [flags]
 
 Flags:
-      --count int        number of forks (1-20) (default 1)
-  -h, --help             help for fork
-      --timeout string   lifetime of each fork; an empty value sends no timeout and the server picks its own (default "300s")
+      --capacity-wait duration   how long a fork waits while the server has no capacity yet, e.g. a host is starting (0 = do not wait; env ANONA_COMPUTE_CAPACITY_WAIT, a duration or seconds) (default 10m0s)
+      --count int                number of forks (1-20) (default 1)
+  -h, --help                     help for fork
+      --idempotency-key string   send this idempotency key (1-255 of a-z, 0-9 and -) instead of a new one; after an outcome the command reported as unknown, rerun with the key it printed to get the same forks instead of new ones
+      --timeout string           lifetime of each fork; an empty value sends no timeout and the server picks its own (default "300s")
 
 Global Flags:
       --api-key string             API key (env ANONA_COMPUTE_API_KEY, ANONA_API_KEY, E2B_API_KEY)
-      --api-url string             API URL (env ANONA_COMPUTE_API_URL, E2B_API_URL; default https://api.DOMAIN, where DOMAIN is ANONA_COMPUTE_DOMAIN, ANONA_DOMAIN or E2B_DOMAIN, else compute.anonalabs.com)
+      --api-url string             API URL (env ANONA_COMPUTE_API_URL, ANONA_API_URL, E2B_API_URL; default https://api.DOMAIN, where DOMAIN is ANONA_COMPUTE_DOMAIN, ANONA_DOMAIN or E2B_DOMAIN, else compute.anonalabs.com)
       --json                       JSON output on stdout (same as -o json)
   -o, --output string              output format: text or json (default "text")
       --profile string             config profile to use (env ANONA_COMPUTE_PROFILE; default "default")

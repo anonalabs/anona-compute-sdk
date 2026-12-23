@@ -63,6 +63,9 @@ type sandboxView struct {
 	Warnings []string `json:"warnings,omitempty"`
 	// Tailscale is the sandbox's tailnet membership, when it has one.
 	Tailscale *api.TailscaleStatus `json:"tailscale,omitempty"`
+	// IdempotencyKey is the key the create or fork that started the sandbox
+	// was sent with.
+	IdempotencyKey string `json:"idempotency_key,omitempty"`
 }
 
 // withCapacity fills the capacity and interruption fields from metadata.
@@ -222,6 +225,10 @@ type createOpts struct {
 	// fromSnapshot starts the sandbox from a named snapshot (its id or name)
 	// instead of a template.
 	fromSnapshot string
+
+	// idempotencyKey is --idempotency-key: the key to send instead of a new
+	// one. It names one create, so it cannot go with --count above 1.
+	idempotencyKey string
 }
 
 func (o *createOpts) register(c *cobra.Command) {
@@ -369,6 +376,12 @@ A 502, 503 or 504 without that header is not retried, because the sandbox may
 already have started: the command fails saying so, and you should list your
 sandboxes before creating again.
 
+Every create is sent with its own idempotency key, and its retries reuse it,
+so a retry returns the sandbox the first attempt started instead of a second
+one. If the outcome is still unknown when the command gives up, it says so and
+prints the key (idempotency_key with --json): rerun the same command with
+--idempotency-key KEY to get that sandbox, if it started, instead of a new one.
+
 With --count, up to --parallel creates run at once and each has its own
 --create-timeout, so one slow or failing create does not hold up the others.
 Each sandbox is printed as it starts; failures are reported on stderr with a
@@ -383,6 +396,12 @@ summary, and the command exits non-zero if any create failed.`,
 			}
 			if o.createTimeout <= 0 {
 				return usageErr("--create-timeout must be positive")
+			}
+			if err := checkIdempotencyKey(o.idempotencyKey); err != nil {
+				return err
+			}
+			if o.idempotencyKey != "" && o.count > 1 {
+				return usageErr("--idempotency-key names one create, so it cannot be used with --count above 1")
 			}
 			cl, s, err := a.client()
 			if err != nil {
@@ -404,11 +423,23 @@ summary, and the command exits non-zero if any create failed.`,
 	c.Flags().DurationVar(&o.createTimeout, "create-timeout", 15*time.Minute,
 		"give up on one create after this long, waits for capacity included")
 	capacityWaitFlag(c, &o.capacityWait, "create")
+	idempotencyKeyFlag(c, &o.idempotencyKey, "the same sandbox instead of a new one")
 	return c
 }
 
-// capacityWaitFlag registers --capacity-wait on c, whose requests are a
-// create or a resume (what names it in the help).
+// explainCreateError adds the network-ceiling hint that fits how the create
+// was asked for; any other error is returned as it is.
+func (o *createOpts) explainCreateError(err error) error {
+	if o.fromSnapshot != "" {
+		return explainCeiling(err, ceilingFromSnapshot)
+	}
+	return explainCeiling(err, ceilingCreate)
+}
+
+// capacityWaitFlag registers --capacity-wait on c, a command that starts a
+// sandbox (create, run, resume, fork; what names it in the help). Only those
+// commands wait for capacity: every other command fails a capacity 503
+// within the short retry budget.
 func capacityWaitFlag(c *cobra.Command, d *time.Duration, what string) {
 	c.Flags().DurationVar(d, "capacity-wait", envDuration(capacityWaitEnv, api.DefaultCapacityWait),
 		"how long a "+what+" waits while the server has no capacity yet, e.g. a host is starting (0 = do not wait; env ANONA_COMPUTE_CAPACITY_WAIT, a duration or seconds)")
@@ -497,12 +528,21 @@ func (o *createOpts) createBatch(a *app, cl *api.Client, req api.NewSandboxV2, o
 		go func() {
 			defer wg.Done()
 			defer func() { <-sem }()
-			cctx, ccancel := context.WithTimeout(a.ctx, o.createTimeout)
+			// One key per create, reused by every retry of it, so a retry
+			// after an unknown outcome returns this create's sandbox.
+			key := keyOr(o.idempotencyKey)
+			cctx, ccancel := context.WithTimeout(api.WithIdempotencyKey(a.ctx, key), o.createTimeout)
 			sb, err := cl.CreateSandbox(cctx, req)
+			err = o.explainCreateError(err)
 			batchExpired := errors.Is(cctx.Err(), context.DeadlineExceeded)
 			ccancel()
-			if err != nil && batchExpired && a.ctx.Err() == nil {
+			timedOut := err != nil && batchExpired && a.ctx.Err() == nil
+			if timedOut {
 				err = fmt.Errorf("create timed out after %s (--create-timeout); list your sandboxes before retrying, it may still have started", o.createTimeout)
+			}
+			err = withKey(err, key, "create", o.idempotencyKey != "", timedOut)
+			if ke, ok := err.(*keyedError); ok {
+				ke.batch = o.count > 1
 			}
 			mu.Lock()
 			if err != nil {
@@ -535,6 +575,7 @@ func (o *createOpts) createBatch(a *app, cl *api.Client, req api.NewSandboxV2, o
 			if a.json() {
 				v := viewOfSandbox(sb)
 				v.Name = req.Metadata[api.MetaName]
+				v.IdempotencyKey = key
 				a.emit(v.withCapacity(req.Metadata))
 			} else {
 				fmt.Fprintln(a.stdout, sb.SandboxID)
@@ -578,6 +619,9 @@ func (a *app) reportItemError(op, id string, err error) {
 		fmt.Fprintf(a.stderr, "anona-compute: %s %s: %v\n", verb, id, err)
 	} else {
 		fmt.Fprintf(a.stderr, "anona-compute: %s: %v\n", verb, err)
+	}
+	if h := rerunHint(err); h != "" {
+		fmt.Fprintf(a.stderr, "anona-compute: %s\n", h)
 	}
 }
 
@@ -1068,6 +1112,8 @@ starting with a letter or digit. --clear removes it.`,
 func newForkCmd(a *app) *cobra.Command {
 	var count int
 	var timeout string
+	var capacityWait time.Duration
+	var idemKey string
 	c := &cobra.Command{
 		Use:   "fork SANDBOX_ID",
 		Short: "Fork a running sandbox into new sandboxes",
@@ -1076,7 +1122,16 @@ and start --count new sandboxes from that checkpoint. Prints one line per fork.
 
 Like create, a fork is not retried on a 502, 503 or 504 unless the server
 says Should-Retry: true, because the forks may already exist: list your
-sandboxes before forking again.`,
+sandboxes before forking again.
+
+A fork is sent with one idempotency key, covering every copy, and its retries
+reuse it. If the outcome is still unknown when the command gives up, it says
+so and prints the key: rerun the same command with --idempotency-key KEY to
+get the same forks instead of new ones.
+
+When the server has no capacity yet (a host is starting, or the sandbox
+server is waking), a fork waits up to --capacity-wait (10 minutes by default)
+and prints a progress line on stderr each time it retries.`,
 		Args: exactArgs(1, "SANDBOX_ID"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			// The E2B SDK allows 1..20 (MAX_FORK_COUNT); the spec allows up to 100.
@@ -1091,27 +1146,35 @@ sandboxes before forking again.`,
 				}
 				tp = &secs
 			}
+			if err := checkIdempotencyKey(idemKey); err != nil {
+				return err
+			}
 			cl, _, err := a.client()
 			if err != nil {
 				return err
 			}
-			res, err := cl.ForkSandbox(a.ctx, args[0], int32(count), tp)
+			a.waitForCapacity(cl, capacityWait, &sync.Mutex{})
+			// One key for the request, which covers every copy.
+			key := keyOr(idemKey)
+			res, err := cl.ForkSandbox(api.WithIdempotencyKey(a.ctx, key), args[0], int32(count), tp)
 			if err != nil {
-				return err
+				return withKey(explainCeiling(err, ceilingFork), key, "fork", idemKey != "", false)
 			}
 			failed := 0
 			for _, r := range res {
 				switch {
 				case r.Sandbox != nil:
 					if a.json() {
-						a.emit(viewOfSandbox(r.Sandbox))
+						v := viewOfSandbox(r.Sandbox)
+						v.IdempotencyKey = key
+						a.emit(v)
 					} else {
 						fmt.Fprintln(a.stdout, r.Sandbox.SandboxID)
 					}
 				case r.Error != nil:
 					failed++
 					r.Error.Status = int(r.Error.Code)
-					a.reportItemError("fork", "", r.Error)
+					a.reportItemError("fork", "", explainCeiling(r.Error, ceilingFork))
 				}
 			}
 			if failed > 0 {
@@ -1122,6 +1185,8 @@ sandboxes before forking again.`,
 	}
 	c.Flags().IntVar(&count, "count", 1, "number of forks (1-20)")
 	c.Flags().StringVar(&timeout, "timeout", "300s", "lifetime of each fork; an empty value sends no timeout and the server picks its own")
+	capacityWaitFlag(c, &capacityWait, "fork")
+	idempotencyKeyFlag(c, &idemKey, "the same forks instead of new ones")
 	return c
 }
 

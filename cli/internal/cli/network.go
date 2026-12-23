@@ -143,10 +143,47 @@ func explainNetworkError(err error) error {
 		return fmt.Errorf("%w\nThis update opens the sandbox's network wider than it is now, and this API key does not have the sandboxes:network scope. "+
 			"Narrowing is always allowed. To widen it, use a key with that scope (or full access), or sign in with `anona-compute login`.", err)
 	case "network_ceiling":
-		return fmt.Errorf("%w\nYour team's network settings are a ceiling, and this policy reaches past them. "+
-			"Ask an owner or admin to change the team's network settings, or ask for less here.", err)
+		return explainCeiling(err, ceilingUpdate)
 	}
 	return err
+}
+
+// ceilingPath is what reached past the team's network ceiling, which decides
+// what the hint can tell the caller to narrow.
+type ceilingPath int
+
+const (
+	ceilingUpdate       ceilingPath = iota // network update: the policy given
+	ceilingCreate                          // create or run: the network flags given
+	ceilingFromSnapshot                    // create --from-snapshot: the snapshot's own policy
+	ceilingFork                            // fork: the parent's policy, which forks keep
+)
+
+// explainCeiling adds a plain-words reading to a 403 network_ceiling and
+// leaves every other error as it is. The refusal is the team's policy, not
+// the credential (it exits 1, not 3), and what can be narrowed depends on
+// where the reach came from.
+func explainCeiling(err error, path ceilingPath) error {
+	if api.StatusOf(err) != 403 || api.CodeOf(err) != "network_ceiling" {
+		return err
+	}
+	const admin = "Ask an owner or admin to change the team's network settings"
+	var hint string
+	switch path {
+	case ceilingCreate:
+		hint = "Your team's network settings are a ceiling, and this sandbox's network settings reach past them. " +
+			admin + ", or ask for less (fewer --allow-out hosts, --no-internet, or no --tailscale)."
+	case ceilingFromSnapshot:
+		hint = "Your team's network settings are a ceiling, and this snapshot keeps the network settings of the sandbox it was taken of, which reach past them. " +
+			admin + ", or create the sandbox from a template instead."
+	case ceilingFork:
+		hint = "Your team's network settings are a ceiling, and a fork keeps its parent's network settings, which reach past them. " +
+			admin + ", or narrow the parent's network first (anona-compute network PARENT_ID)."
+	default:
+		hint = "Your team's network settings are a ceiling, and this policy reaches past them. " +
+			admin + ", or ask for less here."
+	}
+	return fmt.Errorf("%w\n%s", err, hint)
 }
 
 func printNetwork(a *app, n *api.EffectiveNetwork) {
