@@ -122,3 +122,31 @@ def test_gateway_error_carries_request_id():
     assert str(err) == "500: could not start the sandbox (request req-body)"
     err = _error(httpx.Response(500, json=body, headers={"X-Request-Id": "req-hdr"}))
     assert str(err) == "500: could not start the sandbox (request req-hdr)"
+
+
+def test_connection_defaults_resolves_without_a_request(monkeypatch):
+    monkeypatch.setenv("ANONA_DOMAIN", "a.test")
+    assert anona_compute.Sandbox.connection_defaults()["domain"] == "a.test"
+    assert anona_compute.Sandbox.connection_defaults(domain="b.test")["domain"] == "b.test"
+
+
+def test_connection_defaults_key_rules(monkeypatch):
+    for name in ("E2B_API_KEY", "ANONA_COMPUTE_API_KEY"):
+        monkeypatch.delenv(name, raising=False)
+    key = "ac_" + "cd" * 20
+    monkeypatch.setenv("ANONA_API_KEY", key)
+    assert anona_compute.Sandbox.connection_defaults().get("api_key") == key
+    monkeypatch.setenv("ANONA_API_KEY", "mem_" + "cd" * 20)
+    assert "api_key" not in anona_compute.Sandbox.connection_defaults()
+    monkeypatch.setenv("ANONA_API_KEY", key)
+    monkeypatch.setenv("E2B_API_KEY", "e2b_" + "ef" * 20)
+    assert "api_key" not in anona_compute.Sandbox.connection_defaults()
+
+
+def test_connection_defaults_applies_the_credential_guard(monkeypatch):
+    for name in ("E2B_API_KEY", "ANONA_COMPUTE_API_KEY"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("ANONA_API_KEY", "ac_" + "cd" * 20)
+    monkeypatch.setenv("E2B_DOMAIN", "other.test")
+    with pytest.raises(anona_compute.AnonaCredentialError):
+        anona_compute.Sandbox.connection_defaults()

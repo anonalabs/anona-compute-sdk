@@ -101,6 +101,11 @@ class Live:
         """Mint a token for one channel and return its embed URL."""
         return self.token(scope=scope, channels=[mode], ttl=ttl).embed_url
 
+    def desktop_url(self, control: bool = True, ttl: int = MAX_TTL) -> str:
+        """Embed URL for the desktop channel. Control scope by default: the desktop
+        channel carries RFB input, which a view token may not send."""
+        return self.url(mode="desktop", scope="control" if control else "view", ttl=ttl)
+
     def revoke_all(self) -> None:
         """Close every open viewer of this sandbox and invalidate issued tokens."""
         post_json(self._config, self._path(":revoke-all"))

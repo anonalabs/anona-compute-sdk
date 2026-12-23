@@ -80,4 +80,4 @@ class Sandbox(e2b_desktop.Sandbox, CapacityWaitMixin, HelpRollbackMixin, AccessM
     def live_url(self, control: bool = True, ttl: int = MAX_TTL) -> str:
         """Embed URL for the desktop channel (control scope by default: the
         desktop channel carries RFB input, which a view token may not send)."""
-        return self.live.url(mode="desktop", scope="control" if control else "view", ttl=ttl)
+        return self.live.desktop_url(control=control, ttl=ttl)

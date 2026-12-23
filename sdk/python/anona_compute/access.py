@@ -142,6 +142,14 @@ class AccessMixin(e2b.Sandbox):
     def _api_config(cls, **opts: Unpack[ApiParams]) -> ConnectionConfig:
         return ConnectionConfig(**cls._resolve_api_params(**opts))
 
+    @classmethod
+    def connection_defaults(cls, **opts: Unpack[ApiParams]) -> ApiParams:
+        """The Anona connection defaults with ``opts`` on top (for diagnostics and tests). ``E2B_*``
+        variables are not merged in: the E2B SDK applies them later, in ``ConnectionConfig``. Makes no
+        request. The result can hold the API key: do not log it. Raises ``AnonaCredentialError`` where a
+        request with these options would be refused."""
+        return cls._resolve_api_params(**opts)
+
     def create_preview_link(self, port: int, ttl: int = DEFAULT_PREVIEW_TTL) -> PreviewLink:
         """A signed link that lets anyone open ``port`` of this sandbox for ``ttl`` seconds (60 to 86400,
         default 3600), on every plan.

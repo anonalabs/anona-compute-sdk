@@ -35,13 +35,19 @@ _SIZE_ALIASES = {"s": "small", "m": "medium", "l": "large", "xlarge": "xl", "x-l
 SIZE_METADATA_KEY = "anona.size"
 
 
-def size_metadata(size: str, metadata: dict[str, str] | None = None) -> dict[str, str]:
-    """Return ``metadata`` with the sandbox size set (small, medium, large or xl)."""
-    name = _SIZE_ALIASES.get(size.strip().lower(), size.strip().lower())
+def parse_size(size: str) -> str:
+    """Normalise a size name (any case; also s, m, l, xlarge, x-large), or raise ``ValueError``."""
+    n = size.strip().lower()
+    name = _SIZE_ALIASES.get(n, n)
     if name not in SIZES:
         raise ValueError(f"unknown sandbox size {size!r}: use one of {', '.join(SIZES)}")
+    return name
+
+
+def size_metadata(size: str, metadata: dict[str, str] | None = None) -> dict[str, str]:
+    """Return ``metadata`` with the sandbox size set (small, medium, large or xl)."""
     out = dict(metadata or {})
-    out[SIZE_METADATA_KEY] = name
+    out[SIZE_METADATA_KEY] = parse_size(size)
     return out
 
 

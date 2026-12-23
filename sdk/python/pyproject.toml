@@ -20,7 +20,8 @@ test = ["pytest==9.1.1"]
 requires = ["hatchling==1.32.4", "hatch-vcs==0.5.0"]
 build-backend = "hatchling.build"
 
-# Version comes from the git tag sdk-v<version>; without a tag it is 0.0.0.
+# Version comes from the git tag sdk-v<version>; commits after a tag get a .devN version.
+# fallback-version applies only when there is no git metadata at all.
 [tool.hatch.version]
 source = "vcs"
 fallback-version = "0.0.0"

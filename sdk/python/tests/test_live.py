@@ -75,3 +75,11 @@ def test_gateway_errors_are_mapped(gateway, monkeypatch):
     gateway.sandboxes.clear()
     with pytest.raises(NotFoundException):
         sbx.live.token()
+
+
+def test_desktop_url_is_control_by_default(sandbox, gateway):
+    url = sandbox.live.desktop_url(ttl=120)
+    assert url.startswith(f"https://stream.compute.anonalabs.com/embed/v1/{sandbox.sandbox_id}?mode=desktop#t=")
+    assert gateway.requests[-1][3] == {"scope": "control", "channels": ["desktop"], "ttlSeconds": 120}
+    sandbox.live.desktop_url(control=False)
+    assert gateway.requests[-1][3] == {"scope": "view", "channels": ["desktop"], "ttlSeconds": 600}

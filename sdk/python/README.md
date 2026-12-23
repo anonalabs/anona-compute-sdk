@@ -43,6 +43,7 @@ sbx.make_port_private(8080)
 sbx.rename("nightly-eval")                      # "" removes the name
 
 # The same by sandbox ID, without connecting first:
+sandbox_id = sbx.sandbox_id
 anona_compute.Sandbox.create_sandbox_preview_link(sandbox_id, 3000)
 anona_compute.Sandbox.rename_sandbox(sandbox_id, "nightly-eval")
 ```
@@ -80,10 +81,12 @@ or in `configure()`, or `ANONA_COMPUTE_CAPACITY_WAIT`; `0` turns it off. Each wa
 Errors: a plan limit and a rate limit both can be `429`, but only one is fixed by waiting.
 
 ```python
-from anona_compute import PlanLimitError, RateLimitedError
+import time
+
+from anona_compute import PlanLimitError, RateLimitedError, Sandbox
 
 try:
-    sbx = anona_compute.Sandbox.create("python")
+    sbx = Sandbox.create("python")
 except PlanLimitError as e:     # waiting won't help: stop something or upgrade
     print(e.limit_name, e.current, "of", e.limit, "on", e.plan, e.request_id)
 except RateLimitedError as e:   # too many requests: retry after e.retry_after seconds
@@ -112,4 +115,8 @@ The usual run pins the oldest supported `e2b` (2.61.0). To run the same tests ag
 `e2b` and `e2b-desktop` that `pyproject.toml` allows, resolved from PyPI at run time, run
 `sdk/latest-e2b-check.sh python` from the repository root (needs uv and network access).
 
-The version comes from the git tag `sdk-v<version>` (hatch-vcs); untagged builds get a `0.0.1.devN+g<sha>` development version.
+The version comes from the git tag `sdk-v<version>` (hatch-vcs). A build N commits after the tag
+`sdk-v0.5.1` gets the development version `0.5.2.devN+g<sha>`, and a history with no `sdk-v` tag at
+all gets `0.1.devN+g<sha>`. `0.0.0` means there was no version information: a build from a tree
+with no git metadata, or `anona_compute.__version__` when the package is imported from a source
+checkout without being installed. `pip install -e .` gives the checkout its real version.
