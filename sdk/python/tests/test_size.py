@@ -26,3 +26,11 @@ def test_create_passes_the_size_as_metadata(monkeypatch):
     assert seen["args"] == (300, {"k": "v", SIZE_METADATA_KEY: "small"})
     anona_compute.Sandbox.create("base")
     assert "metadata" not in seen["kwargs"]
+
+
+def test_parse_size_is_exported_and_matches_size_metadata():
+    assert anona_compute.parse_size(" M ") == "medium"
+    assert anona_compute.parse_size("x-large") == "xl"
+    assert anona_compute.SIZE_METADATA_KEY == SIZE_METADATA_KEY == "anona.size"
+    with pytest.raises(ValueError, match="small, medium, large, xl"):
+        anona_compute.parse_size("huge")

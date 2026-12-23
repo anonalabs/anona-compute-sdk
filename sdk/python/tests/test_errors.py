@@ -202,3 +202,10 @@ def test_parse_retry_after():
     now = time.time()
     date = email.utils.formatdate(now + 30, usegmt=True)
     assert 28 <= parse_retry_after(date, now=now) <= 31
+
+
+def test_error_code_constants_are_exported():
+    assert anona_compute.PLAN_LIMIT_EXCEEDED == "plan_limit_exceeded"
+    assert anona_compute.RATE_LIMITED == "rate_limited"
+    assert PlanLimitError.error_code == anona_compute.PLAN_LIMIT_EXCEEDED
+    assert anona_compute.RateLimitedError.error_code == anona_compute.RATE_LIMITED

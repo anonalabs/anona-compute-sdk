@@ -57,6 +57,8 @@ from anona_compute.access import (
     SandboxAccess,
 )
 from anona_compute.errors import (
+    PLAN_LIMIT_EXCEEDED,
+    RATE_LIMITED,
     PlanLimitAuthenticationError,
     PlanLimitError,
     PlanLimitRateLimitError,
@@ -67,7 +69,7 @@ from anona_compute.help import Help, HelpRequest, ask_for_help
 from anona_compute.idle import MAX_IDLE_PAUSE_MINUTES, IdlePause
 from anona_compute.live import Live, ViewerToken
 from anona_compute.rollback import ROLLBACK_TIMEOUT, RollbackResult
-from anona_compute.sandbox import SIZES, Sandbox, SandboxSize, size_metadata
+from anona_compute.sandbox import SIZE_METADATA_KEY, SIZES, Sandbox, SandboxSize, parse_size, size_metadata
 from anona_compute.ssh import Ssh, SshCertificate
 from anona_compute.tailscale import (
     TAILSCALE_IP_METADATA_KEY,
@@ -83,7 +85,7 @@ _auth.install()
 
 try:
     __version__ = _version("anona-compute")
-except PackageNotFoundError:  # running from a source checkout
+except PackageNotFoundError:  # imported from a source checkout that was never installed
     __version__ = "0.0.0"
 
 # Runners (anona_compute.runners) is hidden until launch and so not exported here; the module
@@ -101,6 +103,7 @@ __all__ = [
     "MAX_IDLE_PAUSE_MINUTES",
     "MAX_PREVIEW_TTL",
     "MIN_PREVIEW_TTL",
+    "PLAN_LIMIT_EXCEEDED",
     "PreviewLink",
     "Help",
     "HelpRequest",
@@ -110,11 +113,13 @@ __all__ = [
     "PlanLimitError",
     "PlanLimitRateLimitError",
     "PlanLimitSandboxError",
+    "RATE_LIMITED",
     "RESERVED_PORTS",
     "ROLLBACK_TIMEOUT",
     "RateLimitedError",
     "RollbackResult",
     "SIZES",
+    "SIZE_METADATA_KEY",
     "ask_for_help",
     "Sandbox",
     "SandboxAccess",
@@ -126,6 +131,7 @@ __all__ = [
     "TAILSCALE_STATE_METADATA_KEY",
     "TailscaleStatus",
     "ViewerToken",
+    "parse_size",
     "size_metadata",
     "__version__",
     "configure",
