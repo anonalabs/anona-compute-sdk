@@ -58,6 +58,18 @@ Releases are published by two workflows, each a dry run first and then a real ru
   `SHA256SUMS`, a `cli/v<version>` tag for `go install`, then `@anona-labs/anona-compute` and its
   six platform packages on npm with provenance.
 
+A CLI release can be tested before anyone gets it by default, in two runs of `cli-publish`:
+
+1. `mode: publish` with `npm_tag: next` (any lowercase tag other than `latest`). All seven npm
+   packages go out under that tag, the GitHub release is a prerelease, and `cli/v<version>` is
+   not pushed, so `npm install -g @anona-labs/anona-compute` and `go install ...@latest` still
+   give the previous release. Test it with `npm install -g @anona-labs/anona-compute@next`.
+2. `mode: promote` with the same version. Nothing is built: it checks that all seven packages
+   are on npm at that version, moves their `latest` dist-tag to it, pushes `cli/v<version>` at
+   the commit `cli-v<version>` points to, and marks the GitHub release as the latest release.
+
+Both modes honour `dry_run`, which checks and prints what it would do without changing anything.
+
 ## License
 
 [Apache License 2.0](LICENSE).

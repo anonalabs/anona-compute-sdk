@@ -24,7 +24,8 @@ Other rules:
 - Releases come only from this repository: `sdk-publish` for the SDKs (one version covers both
   packages and the `sdk-v<version>` tag) and `cli-publish` for the CLI (GitHub release
   `cli-v<version>`, Go module tag `cli/v<version>`, then the npm launcher and its six platform
-  packages). Dry run first, then a real run from `main`.
+  packages). Dry run first, then a real run from `main`. A CLI release can go to an npm test tag
+  first (`npm_tag: next`: prerelease, no Go tag) and be made the latest later with `mode: promote`.
 - `cli/` is one Go module, `github.com/anonalabs/anona-compute-sdk/cli`, under the same path in
   both repositories, so the copies are byte-identical. Its npm packages are in `cli/npm/`: the
   launcher `@anona-labs/anona-compute` only runs the binary from whichever platform package npm
