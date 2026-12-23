@@ -182,7 +182,7 @@ export interface SandboxHelpCredentials {
 
 /** Credentials from inside a sandbox that may ask for help, or undefined. */
 export function sandboxCredentials(
-  env: Record<string, string | undefined> = process.env,
+  env: Record<string, string | undefined> = typeof process === "undefined" ? {} : process.env,
   files: { help: string; sandboxId: string } = { help: "/run/anona/help.env", sandboxId: "/run/anona/sandbox-id" },
 ): SandboxHelpCredentials | undefined {
   let url = env.ANONA_HELP_URL ?? "";

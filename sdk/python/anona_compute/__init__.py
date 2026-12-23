@@ -30,14 +30,24 @@ Anona variable      E2B variable    Notes
 ``ANONA_API_URL``   ``E2B_API_URL`` deprecated by E2B; fallback only
 ==================  ==============  ==========================================
 
-``E2B_*`` values always win over ``ANONA_*`` values.
+``E2B_*`` values always win over ``ANONA_*`` values, and the ``anona-compute``
+CLI's ``ANONA_COMPUTE_*`` names are read last. When two of them for one setting
+hold different values, an ``AnonaConfigWarning`` names the one in use, once per
+process.
 """
 
 from importlib.metadata import PackageNotFoundError, version as _version
 
 from anona_compute import _auth
 from anona_compute._capacity import DEFAULT_WAIT_FOR_CAPACITY, CapacityWait
-from anona_compute._config import DEFAULT_API_URL, DEFAULT_DOMAIN, ENV_MAP, configure
+from anona_compute._config import (
+    DEFAULT_API_URL,
+    DEFAULT_DOMAIN,
+    ENV_MAP,
+    AnonaConfigWarning,
+    AnonaCredentialError,
+    configure,
+)
 from anona_compute.access import (
     DEFAULT_PREVIEW_TTL,
     MAX_PREVIEW_TTL,
@@ -80,6 +90,8 @@ except PackageNotFoundError:  # running from a source checkout
 # is complete and ``from anona_compute.runners import Runners`` works. To launch, import
 # Installation, InstallationList, RunnerJob and Runners here again and add them to __all__.
 __all__ = [
+    "AnonaConfigWarning",
+    "AnonaCredentialError",
     "CapacityWait",
     "DEFAULT_API_URL",
     "DEFAULT_DOMAIN",

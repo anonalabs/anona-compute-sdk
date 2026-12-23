@@ -3,12 +3,19 @@
 from __future__ import annotations
 
 import os
-from typing import Any, Literal, Self, Unpack
+from typing import Any, Literal, Mapping, Self, Unpack
 
 from e2b.connection_config import ApiParams
 
 from anona_compute._capacity import OnCapacityWait
-from anona_compute._config import DEFAULT_DOMAIN, compute_key
+from anona_compute._config import (
+    DEFAULT_DOMAIN,
+    _explicit,
+    compute_key,
+    domain_api_url,
+    guard_credentials,
+    warn_env_conflicts,
+)
 from anona_compute._extras import HelpRollbackMixin
 from anona_compute.access import AccessMixin
 from anona_compute._wait import CapacityWaitMixin
@@ -48,16 +55,33 @@ def _with_metadata(args: tuple, kwargs: dict, update, pos: int = 1) -> tuple[tup
     return args, kwargs
 
 
-def anona_defaults() -> ApiParams:
-    """API params that point the SDK at Anona unless E2B_* variables say otherwise."""
+def anona_defaults(explicit: Mapping[str, Any] | None = None) -> ApiParams:
+    """API params that point the SDK at Anona unless E2B_* variables say otherwise.
+
+    ``explicit`` is the call's own params (with any bound to the class): a
+    setting passed there is not warned about when its variables disagree, and a
+    ``domain`` passed without an ``api_url`` sets ``api_url`` to
+    ``https://api.<domain>``, ahead of any API URL variable.
+
+    Raises ``AnonaCredentialError``, before any request, when an Anona key
+    from the environment would go to a host only an ``E2B_*`` variable chose.
+    """
+    explicit = explicit or {}
+    guard_credentials(explicit)
+    # A domain passed without an API URL decides the URL as well, ahead of any API URL variable.
+    derived = domain_api_url(explicit)
+    warn_env_conflicts(explicit=_explicit(**{**explicit, "api_url": explicit.get("api_url") or derived}))
     params: ApiParams = {}
     if not os.getenv("E2B_DOMAIN"):
-        params["domain"] = os.getenv("ANONA_DOMAIN") or DEFAULT_DOMAIN
-    key = compute_key(os.getenv("ANONA_API_KEY"))
+        params["domain"] = os.getenv("ANONA_DOMAIN") or os.getenv("ANONA_COMPUTE_DOMAIN") or DEFAULT_DOMAIN
+    key = compute_key(os.getenv("ANONA_API_KEY")) or os.getenv("ANONA_COMPUTE_API_KEY")
     if not os.getenv("E2B_API_KEY") and key:
         params["api_key"] = key
-    if not os.getenv("E2B_API_URL") and os.getenv("ANONA_API_URL"):
-        params["api_url"] = os.environ["ANONA_API_URL"]
+    url = os.getenv("ANONA_API_URL") or os.getenv("ANONA_COMPUTE_API_URL")
+    if not os.getenv("E2B_API_URL") and url:
+        params["api_url"] = url
+    if derived:
+        params["api_url"] = derived
     return params
 
 
@@ -67,8 +91,8 @@ class Sandbox(CapacityWaitMixin, HelpRollbackMixin, AccessMixin):
 
     @classmethod
     def _resolve_api_params(cls, **opts: Unpack[ApiParams]) -> ApiParams:
-        merged = dict(anona_defaults())
         resolved = super()._resolve_api_params(**opts)
+        merged = dict(anona_defaults(resolved))
         merged.update({k: v for k, v in resolved.items() if v is not None})
         return merged  # type: ignore[return-value]
 
