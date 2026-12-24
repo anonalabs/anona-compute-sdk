@@ -22,18 +22,21 @@ and ``E2B_API_KEY``; this package is optional. It adds:
 Environment mapping (only variables the E2B SDK 2.61.0 reads in
 ``e2b/connection_config.py`` are targeted):
 
-==================  ==============  ==========================================
-Anona variable      E2B variable    Notes
-==================  ==============  ==========================================
-``ANONA_API_KEY``   ``E2B_API_KEY`` used when ``E2B_API_KEY`` is unset
-``ANONA_DOMAIN``    ``E2B_DOMAIN``  default ``compute.anonalabs.com``
-``ANONA_API_URL``   ``E2B_API_URL`` deprecated by E2B; fallback only
-==================  ==============  ==========================================
+======================  ==============  ======================================
+Read first to last      E2B variable    Notes
+======================  ==============  ======================================
+``ANONA_COMPUTE_*``     ``E2B_*``       the anona-compute CLI's names
+``ANONA_API_KEY``       ``E2B_API_KEY`` only an ``ac_`` key (not a Memory key)
+``ANONA_DOMAIN``        ``E2B_DOMAIN``  default ``compute.anonalabs.com``
+``ANONA_API_URL``       ``E2B_API_URL`` deprecated by E2B
+``E2B_*``                               when no Anona name is set
+======================  ==============  ======================================
 
-``E2B_*`` values always win over ``ANONA_*`` values, and the ``anona-compute``
-CLI's ``ANONA_COMPUTE_*`` names are read last. When two of them for one setting
-hold different values, an ``AnonaConfigWarning`` names the one in use, once per
-process.
+Since 0.6.0 the Anona names come first, in the same order as the ``anona-compute``
+CLI: an argument, then ``ANONA_COMPUTE_*``, then ``ANONA_*``, then ``E2B_*``. (Before
+0.6.0, ``E2B_*`` came first.) When two of them for one setting hold different values,
+an ``AnonaConfigWarning`` names the one in use, once per process. An Anona key is
+never sent to a host that only an ``E2B_*`` variable chose (``AnonaCredentialError``).
 """
 
 from importlib.metadata import PackageNotFoundError, version as _version

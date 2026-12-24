@@ -114,7 +114,7 @@ def test_the_message(monkeypatch):
         anona_compute.Sandbox._resolve_api_params()
     assert str(e.value) == (
         "anona-compute: E2B_DOMAIN points at api.e2b.invalid, which may be another provider's host; "
-        "refusing to send ANONA_API_KEY there. Set E2B_API_KEY for that host, unset E2B_DOMAIN, "
+        "refusing to send ANONA_API_KEY there. Use E2B_API_KEY (and unset ANONA_API_KEY) for that host, unset E2B_DOMAIN, "
         "or use ANONA_COMPUTE_DOMAIN to point at another Anona Compute host."
     )
 
@@ -143,7 +143,6 @@ def test_configure_refuses_before_copying_the_key(monkeypatch):
 
 def test_e2b_api_key_goes_to_the_e2b_host(monkeypatch, other_host):
     monkeypatch.setenv("E2B_API_KEY", KEY)
-    monkeypatch.setenv("ANONA_API_KEY", "ac_" + "11" * 20)  # present, but not the one used
     monkeypatch.setenv("E2B_API_URL", _host_env("E2B_API_URL", other_host))
     assert _attempt(lambda: OPS["create"](other_host.url)) is None
     assert other_host.key_matched and all(other_host.key_matched)
@@ -151,10 +150,21 @@ def test_e2b_api_key_goes_to_the_e2b_host(monkeypatch, other_host):
 
 def test_e2b_api_key_with_e2b_domain_is_not_refused(monkeypatch, other_host):
     monkeypatch.setenv("E2B_API_KEY", KEY)
-    monkeypatch.setenv("ANONA_API_KEY", "ac_" + "11" * 20)
     monkeypatch.setenv("E2B_DOMAIN", _host_env("E2B_DOMAIN", other_host))
     assert _attempt(lambda: OPS["create"](other_host.url)) is None
     assert other_host.connects == ["api.e2b.invalid:443"] * len(other_host.connects) and other_host.connects
+
+
+@pytest.mark.parametrize("host_var", ["E2B_DOMAIN", "E2B_API_URL"])
+def test_an_anona_key_beside_e2b_api_key_is_used_and_refused(monkeypatch, other_host, host_var):
+    """Since 0.6.0 ANONA_API_KEY beats E2B_API_KEY, so a setup that kept both for
+    two providers now resolves to the Anona key - and is refused, not sent."""
+    monkeypatch.setenv("E2B_API_KEY", "e2b_" + "22" * 20)
+    monkeypatch.setenv("ANONA_API_KEY", KEY)
+    monkeypatch.setenv(host_var, _host_env(host_var, other_host))
+    err = _attempt(lambda: OPS["create"](other_host.url))
+    assert err is not None and host_var in str(err) and "ANONA_API_KEY" in str(err)
+    assert not any(other_host.key_matched) and not other_host.connects
 
 
 @pytest.mark.parametrize("host_var", ["E2B_DOMAIN", "E2B_API_URL"])

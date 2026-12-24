@@ -27,17 +27,16 @@ DEFAULT_DOMAIN = "compute.anonalabs.com"
 DEFAULT_API_URL = f"https://api.{DEFAULT_DOMAIN}"
 """Public API endpoint. Only used directly by the Anona extras."""
 
-# Anona variable -> E2B variable. ANONA_* wins only when the E2B variable is unset,
-# so a customer who already exported E2B_* keeps full control. The anona-compute
-# CLI's ANONA_COMPUTE_* names come last: they count only when neither the E2B nor
-# the ANONA_ name is set, so adding them changes nothing for anyone who sets those.
+# Anona variable -> the E2B variable it is copied to, in the order they are read:
+# the anona-compute CLI's ANONA_COMPUTE_* first, then ANONA_*, and E2B_* only when
+# neither Anona name is set (since 0.6.0; before, E2B_* came first), as in the CLI.
 ENV_MAP: Mapping[str, str] = {
-    "ANONA_API_KEY": "E2B_API_KEY",
-    "ANONA_DOMAIN": "E2B_DOMAIN",
-    "ANONA_API_URL": "E2B_API_URL",
     "ANONA_COMPUTE_API_KEY": "E2B_API_KEY",
     "ANONA_COMPUTE_DOMAIN": "E2B_DOMAIN",
     "ANONA_COMPUTE_API_URL": "E2B_API_URL",
+    "ANONA_API_KEY": "E2B_API_KEY",
+    "ANONA_DOMAIN": "E2B_DOMAIN",
+    "ANONA_API_URL": "E2B_API_URL",
 }
 
 
@@ -61,12 +60,16 @@ class AnonaConfigWarning(UserWarning):
 
 
 # Setting -> the variables that can supply it, in the order they are read: the
-# first one set wins.
+# first one set wins. An argument (or a value given to configure()) beats all of
+# them. sdk/testdata/settings-precedence.json holds the cases both SDKs are tested on.
 ENV_SOURCES: Mapping[str, tuple[str, ...]] = {
-    "api_key": ("E2B_API_KEY", "ANONA_API_KEY", "ANONA_COMPUTE_API_KEY"),
-    "domain": ("E2B_DOMAIN", "ANONA_DOMAIN", "ANONA_COMPUTE_DOMAIN"),
-    "api_url": ("E2B_API_URL", "ANONA_API_URL", "ANONA_COMPUTE_API_URL"),
+    "api_key": ("ANONA_COMPUTE_API_KEY", "ANONA_API_KEY", "E2B_API_KEY"),
+    "domain": ("ANONA_COMPUTE_DOMAIN", "ANONA_DOMAIN", "E2B_DOMAIN"),
+    "api_url": ("ANONA_COMPUTE_API_URL", "ANONA_API_URL", "E2B_API_URL"),
 }
+
+# Setting -> the E2B variable the stock SDK reads it from.
+E2B_NAMES: Mapping[str, str] = {setting: names[-1] for setting, names in ENV_SOURCES.items()}
 
 # Settings already warned about in this process, or set by configure(), whose
 # argument makes the variables irrelevant. Keeps the warning to once per setting
@@ -103,6 +106,7 @@ def _conflicts(env: Mapping[str, str], explicit: Collection[str]) -> list[tuple[
     with _lock:
         settled = set(_settled)
         copied = dict(_copied) if env is os.environ else {}
+        configured = dict(_configured)
     out = []
     for setting, names in ENV_SOURCES.items():
         if setting in settled or setting in explicit:
@@ -112,8 +116,14 @@ def _conflicts(env: Mapping[str, str], explicit: Collection[str]) -> list[tuple[
             value = env.get(name)
             if name == "ANONA_API_KEY":
                 value = compute_key(value)
-            if value:
-                found[name] = value
+            if not value:
+                continue
+            # An E2B variable still holding this SDK's copy, or configure()'s value,
+            # is not something the user set beside the Anona one.
+            src, copy = copied.get(name, (None, None))
+            if (src is not None and copy == value) or (env is os.environ and configured.get(name) == value):
+                continue
+            found[name] = value
         if len(set(found.values())) < 2:
             continue
         set_names = list(found)
@@ -121,17 +131,10 @@ def _conflicts(env: Mapping[str, str], explicit: Collection[str]) -> list[tuple[
             listed = f"{set_names[0]} and {set_names[1]} are both set"
         else:
             listed = f"{', '.join(set_names[:-1])} and {set_names[-1]} are all set"
-        used = set_names[0]
-        src, copy = copied.get(used, (None, None))
-        if src is not None and copy == found[used]:
-            used = f"{used} (copied from {src} earlier in this process)"
-        # 0.6.0 reads the names the other way round: ANONA_COMPUTE_*, ANONA_*, E2B_*.
-        future = set_names[-1]
         out.append(
             (
                 setting,
-                f"anona-compute: {listed} with different values; using {used}. "
-                f"From 0.6.0 {future} will be used. Set only one of them.",
+                f"anona-compute: {listed} with different values; using {set_names[0]}. Set only one of them.",
             )
         )
     return out
@@ -183,25 +186,27 @@ def warn_env_conflicts(environ: Optional[Mapping[str, str]] = None, explicit: Co
 
 
 def apply_env(environ: Optional[MutableMapping[str, str]] = None, explicit: Collection[str] = ()) -> None:
-    """Copy ``ANONA_*`` values to the ``E2B_*`` names and default ``E2B_DOMAIN``.
+    """Write each setting's value to its ``E2B_*`` name and default ``E2B_DOMAIN``.
 
-    ``ANONA_API_KEY`` is copied only when it holds a compute key. Warns once
-    (``AnonaConfigWarning``) when a setting's variables disagree, unless the
-    setting is in ``explicit``. The warning names the variables as they were
-    before copying, and is emitted after the copies, so an error filter that
-    turns it into an exception still leaves the environment complete.
+    The value is the one configure() was given, else the first set of
+    ``ANONA_COMPUTE_*``, ``ANONA_*`` and ``E2B_*``, so an Anona variable
+    overwrites a different ``E2B_*`` one (since 0.6.0). ``ANONA_API_KEY`` counts
+    only when it holds a compute key. Warns once (``AnonaConfigWarning``) when a
+    setting's variables disagree, unless the setting is in ``explicit``. The
+    warning names the variables as they were before copying, and is emitted after
+    the copies, so an error filter that turns it into an exception still leaves
+    the environment complete.
     """
     env = os.environ if environ is None else environ
     pending = _conflicts(env, explicit)
-    for src, dst in ENV_MAP.items():
-        value = env.get(src)
-        if src == "ANONA_API_KEY":
-            value = compute_key(value)
-        if value and not env.get(dst):
-            env[dst] = value
-            if env is os.environ:
-                with _lock:
-                    _copied[dst] = (src, value)
+    for setting, dst in E2B_NAMES.items():
+        value, src = resolve_setting(setting, {}, env)
+        if value is None or src is None or env.get(dst) == value:
+            continue
+        env[dst] = value
+        if env is os.environ and src.startswith("ANONA_"):
+            with _lock:
+                _copied[dst] = (src, value)
     if not env.get("E2B_DOMAIN"):
         env["E2B_DOMAIN"] = DEFAULT_DOMAIN
     _emit(pending)
@@ -331,19 +336,38 @@ def _source(name: str, env: Mapping[str, str]) -> Optional[str]:
     return name
 
 
+def resolve_setting(
+    setting: str, explicit: Optional[Mapping[str, Any]] = None, environ: Optional[Mapping[str, str]] = None
+) -> tuple[Optional[str], Optional[str]]:
+    """``(value, source)`` of ``setting`` (``api_key``, ``domain`` or ``api_url``) as
+    given, without deriving anything: ``"argument"``, ``"code"`` (configure()), the
+    variable it comes from, or ``(None, None)``.
+
+    Order: the argument, configure()'s value, then ``ENV_SOURCES`` (``ANONA_COMPUTE_*``,
+    ``ANONA_*``, ``E2B_*``). ``ANONA_API_KEY`` counts only with a compute key. An
+    ``E2B_*`` variable that holds apply_env's copy reports the variable it was copied from.
+    """
+    explicit = explicit or {}
+    if explicit.get(setting):
+        return explicit[setting], "argument"
+    env = os.environ if environ is None else environ
+    e2b = E2B_NAMES[setting]
+    if _source(e2b, env) == "code":
+        return env[e2b], "code"
+    for name in ENV_SOURCES[setting]:
+        value = env.get(name)
+        if name == "ANONA_API_KEY":
+            value = compute_key(value)
+        if value:
+            return value, (_source(name, env) if name == e2b else name)
+    return None, None
+
+
 def _anona_key_name(explicit: Mapping[str, Any], env: Mapping[str, str]) -> Optional[str]:
     """The Anona variable the request's key comes from, or ``None`` when the
     key was passed in code, comes from ``E2B_API_KEY``, or there is none."""
-    if explicit.get("api_key"):
-        return None
-    source = _source("E2B_API_KEY", env)
-    if source is not None:
-        return source if source.startswith("ANONA_") else None
-    if compute_key(env.get("ANONA_API_KEY")):
-        return "ANONA_API_KEY"
-    if env.get("ANONA_COMPUTE_API_KEY"):
-        return "ANONA_COMPUTE_API_KEY"
-    return None
+    _, source = resolve_setting("api_key", explicit, env)
+    return source if source is not None and source.startswith("ANONA_") else None
 
 
 def _resolve_api_url(explicit: Mapping[str, Any], env: Mapping[str, str], hidden: Collection[str]) -> tuple[str, str]:
@@ -353,6 +377,15 @@ def _resolve_api_url(explicit: Mapping[str, Any], env: Mapping[str, str], hidden
     def get(name: str) -> Optional[str]:
         return None if name in hidden else (env.get(name) or None)
 
+    def first(setting: str) -> tuple[Optional[str], str]:
+        e2b = E2B_NAMES[setting]
+        if e2b not in hidden and _source(e2b, env) == "code":
+            return env[e2b], "code"
+        for name in ENV_SOURCES[setting]:
+            if get(name):
+                return get(name), (_source(name, env) or name) if name == e2b else name
+        return None, ""
+
     if explicit.get("api_url"):
         return explicit["api_url"], "argument"
     debug = explicit.get("debug")
@@ -360,17 +393,23 @@ def _resolve_api_url(explicit: Mapping[str, Any], env: Mapping[str, str], hidden
         debug = (get("E2B_DEBUG") or "false").lower() == "true"
     if explicit.get("domain") and not debug:
         return f"https://api.{explicit['domain']}", "argument"
-    for name in ENV_SOURCES["api_url"]:
-        if get(name):
-            return get(name), name  # type: ignore[return-value]
+    url, by = first("api_url")
+    if url:
+        return url, by
     if debug:
         return "http://localhost:3000", "E2B_DEBUG"
     if explicit.get("domain"):
         return f"https://api.{explicit['domain']}", "argument"
-    for name in ENV_SOURCES["domain"]:
-        if get(name):
-            return f"https://api.{get(name).strip()}", name  # type: ignore[union-attr]
+    domain, by = first("domain")
+    if domain:
+        return f"https://api.{domain.strip()}", by
     return DEFAULT_API_URL, "default"
+
+
+def resolve_api_url(explicit: Optional[Mapping[str, Any]] = None, environ: Optional[Mapping[str, str]] = None) -> tuple[str, str]:
+    """``(API URL, what decided it)`` for a request: ``"argument"``, ``"code"``,
+    the variable, ``"E2B_DEBUG"`` or ``"default"``. Resolves; sends nothing."""
+    return _resolve_api_url(explicit or {}, os.environ if environ is None else environ, ())
 
 
 def credential_refusal(
@@ -400,8 +439,8 @@ def _refusal(var: str, host: Optional[str], key_name: str) -> str:
     where = f"points at {host}" if host else "is set"
     return (
         f"anona-compute: {var} {where}, which may be another provider's host; refusing to send "
-        f"{key_name} there. Set E2B_API_KEY for that host, unset {var}, or use ANONA_COMPUTE_DOMAIN "
-        "to point at another Anona Compute host."
+        f"{key_name} there. Use E2B_API_KEY (and unset {key_name}) for that host, unset {var}, "
+        "or use ANONA_COMPUTE_DOMAIN to point at another Anona Compute host."
     )
 
 
