@@ -1,6 +1,7 @@
 package fakee2b
 
 import (
+	"cmp"
 	"fmt"
 	"net/http"
 	"regexp"
@@ -85,7 +86,7 @@ func (s *Server) usage(w http.ResponseWriter, r *http.Request, _ []byte) {
 		"tenant": map[string]any{"id": "t-1", "slug": "acme", "name": "Acme", "planId": planID, "planName": "Plan A",
 			"billingModel": "usage", "status": "active"},
 		"period": map[string]any{"key": period, "start": period + "-01T00:00:00Z", "end": "2026-11-01T00:00:00Z",
-			"asOf": "2026-10-20T10:30:00Z", "ratedThrough": "2026-10-20T10:00:00Z", "current": period == current},
+			"asOf": cmp.Or(s.UsageAsOf, "2026-10-20T10:30:00Z"), "ratedThrough": "2026-10-20T10:00:00Z", "current": period == current},
 		"availablePeriods": []string{"2026-10", "2026-09"},
 		"meters": []map[string]any{
 			{"meter": "vcpu_hours", "unit": "vCPU-hour", "quantity": 48.25, "unitPriceUsd": 0.012, "ratedUsd": 0.576, "pendingUsd": 0.003, "amountUsd": 0.579},

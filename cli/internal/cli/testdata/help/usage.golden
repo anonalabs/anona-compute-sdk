@@ -1,6 +1,8 @@
 Show the organization's usage and cost for a billing period (GET /v1/usage):
 meters, totals with the part not yet rated, a projection for the current month, and the
-most expensive sandboxes.
+most expensive sandboxes. Periods are calendar months in UTC. The projection is shown only
+after the first 3 days of the month, when there is enough of the month to go on; --json
+always carries the raw figure.
 
 A month on a paid plan is shown against the vCPU-hours and egress it includes each month.
 On Free what is included is once per person, in total, not a month's: the month's use is

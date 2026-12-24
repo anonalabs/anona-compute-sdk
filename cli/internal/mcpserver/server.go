@@ -165,7 +165,7 @@ func (s *server) register(srv *mcp.Server) {
 	}, s.listSnapshots)
 	addTool(srv, &mcp.Tool{
 		Name:        "list_templates",
-		Description: "List the templates a sandbox can start from: the platform's built-in templates (base, python, node, code-interpreter, desktop and the other standard ones; builtin is true) and the organization's own (built with `anona-compute template build` or the E2B SDK's Template.build; builtin is false): name, template ID, build status (ready, building, waiting or error), CPU and memory. Pass a template name to create_sandbox to start a sandbox from it.",
+		Description: "List the templates a sandbox can start from: the platform's built-in templates (base, python, node, code-interpreter, desktop and the other standard ones; builtin is true) and the organization's own (built with `anona-compute template build` or the E2B SDK's Template.build; builtin is false): name, template ID, build status (ready, building, waiting or error), and the CPU and memory the template was built with, which are not the size a sandbox gets: start_size, when present, is the size a sandbox from it starts at without a size on your plan; required_size, when present instead, is the smallest size it needs, which your plan does not have, so create_sandbox would be refused; when neither is present the size depends on the plan (the smallest size that meets the template's minimum). Pass a template name to create_sandbox to start a sandbox from it.",
 		Annotations: annotate(readOnly, "List templates"),
 	}, s.listTemplates)
 	addTool(srv, &mcp.Tool{
@@ -192,6 +192,7 @@ func (s *server) register(srv *mcp.Server) {
 		Name: "get_usage",
 		Description: "Get the organization's usage and cost for a billing period (default the current month): meters with quantities and amounts in USD, " +
 			"totals (rated, not yet rated, due) with a projection for the current month, what Free includes (used and left) where it is reported, and the most expensive sandboxes. " +
+			"The projection (totals.projected_usd) is not reliable in the first 3 days of a month, so do not quote it as an expected bill then. Dates and billing periods are UTC. " +
 			"Any role may read it; an API key needs the usage:read scope.",
 		Annotations: annotate(readOnly, "Usage and cost"),
 		InputSchema: schema[usageIn](func(p map[string]*jsonschema.Schema) {
@@ -439,16 +440,32 @@ type listOut struct {
 }
 
 type templateOut struct {
-	TemplateID  string   `json:"template_id"`
-	Names       []string `json:"names" jsonschema:"names to pass as create_sandbox's template"`
-	Status      string   `json:"status" jsonschema:"newest build: ready, building, waiting or error"`
-	Phase       string   `json:"phase,omitempty" jsonschema:"newest build's pipeline step (queued, building, pushing, registering, ready, failed)"`
-	CPUCount    int      `json:"cpu_count"`
-	MemoryMB    int      `json:"memory_mb"`
-	Builds      int      `json:"builds"`
-	UpdatedAt   string   `json:"updated_at"`
-	Builtin     bool     `json:"builtin" jsonschema:"true for a platform template available to every organization, false for one the organization built"`
-	Description string   `json:"description,omitempty" jsonschema:"what a built-in template is for"`
+	TemplateID   string        `json:"template_id"`
+	Names        []string      `json:"names" jsonschema:"names to pass as create_sandbox's template"`
+	Status       string        `json:"status" jsonschema:"newest build: ready, building, waiting or error"`
+	Phase        string        `json:"phase,omitempty" jsonschema:"newest build's pipeline step (queued, building, pushing, registering, ready, failed)"`
+	CPUCount     int           `json:"cpu_count" jsonschema:"vCPUs the template was built with: its minimum for one the organization built, not the size a sandbox gets (see start_size)"`
+	MemoryMB     int           `json:"memory_mb" jsonschema:"memory in MiB the template was built with: its minimum for one the organization built, not the size a sandbox gets (see start_size)"`
+	StartSize    *startSizeOut `json:"start_size,omitempty" jsonschema:"the size a sandbox from this template starts at when create_sandbox is given no size, on the caller's plan; absent when that create would be refused (see required_size) or the server does not state it"`
+	RequiredSize *startSizeOut `json:"required_size,omitempty" jsonschema:"set instead of start_size when the caller's plan has no size this template fits, so create_sandbox would be refused: the smallest size it needs"`
+	Builds       int           `json:"builds"`
+	UpdatedAt    string        `json:"updated_at"`
+	Builtin      bool          `json:"builtin" jsonschema:"true for a platform template available to every organization, false for one the organization built"`
+	Description  string        `json:"description,omitempty" jsonschema:"what a built-in template is for"`
+}
+
+type startSizeOut struct {
+	Name       string `json:"name,omitempty" jsonschema:"size name (small, medium, large or xl); absent when the plan starts the template at its own size"`
+	CPUCount   int    `json:"cpu_count"`
+	MemoryMB   int    `json:"memory_mb"`
+	DiskSizeMB int    `json:"disk_size_mb"`
+}
+
+func startSizeOf(s *api.StartSize) *startSizeOut {
+	if s == nil {
+		return nil
+	}
+	return &startSizeOut{Name: s.Name, CPUCount: s.CPUCount, MemoryMB: s.MemoryMB, DiskSizeMB: s.DiskSizeMB}
 }
 
 type listTemplatesOut struct {
@@ -481,7 +498,8 @@ func (s *server) listTemplates(ctx context.Context, _ *mcp.CallToolRequest, _ st
 			if len(names) == 0 {
 				names = []string{e.TemplateID}
 			}
-			b := templateOut{TemplateID: e.TemplateID, Names: names, Status: status, Builtin: true, Description: e.Description}
+			b := templateOut{TemplateID: e.TemplateID, Names: names, Status: status, Builtin: true, Description: e.Description,
+				StartSize: startSizeOf(e.StartSize), RequiredSize: startSizeOf(e.RequiredSize)} // only as the catalog states them; never derived
 			if e.CPUCount != nil {
 				b.CPUCount = *e.CPUCount
 			}
@@ -497,7 +515,7 @@ func (s *server) listTemplates(ctx context.Context, _ *mcp.CallToolRequest, _ st
 			names = []string{}
 		}
 		out.Templates = append(out.Templates, templateOut{TemplateID: t.TemplateID, Names: names, Status: t.BuildStatus, Phase: t.Phase,
-			CPUCount: t.CPUCount, MemoryMB: t.MemoryMB, Builds: t.BuildCount, UpdatedAt: t.UpdatedAt.UTC().Format(time.RFC3339)})
+			CPUCount: t.CPUCount, MemoryMB: t.MemoryMB, StartSize: startSizeOf(t.StartSize), RequiredSize: startSizeOf(t.RequiredSize), Builds: t.BuildCount, UpdatedAt: t.UpdatedAt.UTC().Format(time.RFC3339)})
 	}
 	return nil, out, nil
 }
@@ -532,7 +550,7 @@ type createIn struct {
 	Template         string            `json:"template,omitempty" jsonschema:"template ID or alias (default base)"`
 	Size             string            `json:"size,omitempty" jsonschema:"sandbox size: small (1 vCPU, 2 GiB, 10 GiB disk), medium (2, 4 GiB, 20 GiB), large (4, 8 GiB, 40 GiB) or xl (8, 16 GiB, 80 GiB); default: the smallest size that meets the template's minimum (small for base, medium for desktop, agent-desktop and android). A size below the template's minimum or above the plan's largest is refused"`
 	TimeoutSeconds   *int32            `json:"timeout_seconds,omitempty" jsonschema:"lifetime in seconds (default 300); -1 for no time limit"`
-	Internet         *bool             `json:"internet,omitempty" jsonschema:"allow outbound internet access (default true)"`
+	Internet         *bool             `json:"internet,omitempty" jsonschema:"allow outbound internet access (default true). Not allowed when template is a snapshot id (snap_...): that sandbox keeps the snapshot's network policy"`
 	AutoPause        bool              `json:"auto_pause,omitempty" jsonschema:"pause instead of kill when the lifetime runs out"`
 	IdlePauseMinutes *int              `json:"idle_pause_minutes,omitempty" jsonschema:"pause the sandbox after this many minutes with nothing using it (1 to 10080); 0 turns it off; omitted, the platform's default applies. Unrelated to the lifetime"`
 	Metadata         map[string]string `json:"metadata,omitempty" jsonschema:"labels to find the sandbox by later (list_sandboxes metadata filter)"`
@@ -1069,6 +1087,13 @@ func (s *server) preview(ctx context.Context, _ *mcp.CallToolRequest, in preview
 }
 
 func (s *server) createSandbox(ctx context.Context, _ *mcp.CallToolRequest, in createIn) (*mcp.CallToolResult, createOut, error) {
+	if in.Internet != nil && *in.Internet && strings.HasPrefix(in.Template, "snap_") {
+		// The server ignores a bare internet: true on a create from a
+		// snapshot (older E2B SDKs send it on every create), so passing it
+		// would do nothing. Say so instead of dropping it silently.
+		return nil, createOut{}, errors.New("internet: true has no effect when creating from a snapshot: the sandbox keeps the snapshot's network policy. " +
+			"Leave internet out, or change the policy after start")
+	}
 	req := api.NewSandboxV2{TemplateID: in.Template, Size: in.Size, Timeout: in.TimeoutSeconds, AllowInternetAccess: in.Internet, Metadata: in.Metadata, EnvVars: in.EnvVars}
 	if req.TemplateID == "" {
 		req.TemplateID = "base"

@@ -66,6 +66,70 @@ type templateView struct {
 	LastBuildID     string `json:"last_build_id,omitempty"`
 	LastBuildStatus string `json:"last_build_status,omitempty"`
 	LastBuildError  string `json:"last_build_error,omitempty"`
+	// StartSize is the size a sandbox from the template starts at without
+	// --size, on the caller's plan; omitted when the gateway does not say.
+	// CPUCount, MemoryMB and DiskSizeMB are the template's own figures.
+	StartSize *sizeView `json:"start_size,omitempty"`
+	// RequiredSize, instead, when the plan has no size the template fits
+	// and a create without --size is refused: the smallest it needs.
+	RequiredSize *sizeView `json:"required_size,omitempty"`
+}
+
+// sizeView is a sandbox size as --json prints it.
+type sizeView struct {
+	Name       string `json:"name,omitempty"`
+	CPUCount   int    `json:"cpu_count"`
+	MemoryMB   int    `json:"memory_mb"`
+	DiskSizeMB int    `json:"disk_size_mb"`
+}
+
+func startSizeView(s *api.StartSize) *sizeView {
+	if s == nil {
+		return nil
+	}
+	return &sizeView{Name: s.Name, CPUCount: s.CPUCount, MemoryMB: s.MemoryMB, DiskSizeMB: s.DiskSizeMB}
+}
+
+// sizesDocs is where the sizes and what each plan allows are described.
+const sizesDocs = "https://compute.anonalabs.com/docs/concepts/sizes"
+
+// mibString states a size given in MiB, in GiB when it is a whole number of
+// them: "2 GiB", "1536 MiB".
+func mibString(mib int) string {
+	if mib > 0 && mib%1024 == 0 {
+		return strconv.Itoa(mib/1024) + " GiB"
+	}
+	return strconv.Itoa(mib) + " MiB"
+}
+
+// sizeDesc is a sandbox size as template info prints one:
+// "small (1 vCPU, 2 GiB, 10 GiB disk)".
+// Without a name it is the figures alone: "2 vCPU, 1 GiB, 1 GiB disk".
+func sizeDesc(name string, cpu, memMiB, diskMiB int) string {
+	figures := fmt.Sprintf("%d vCPU, %s, %s disk", cpu, mibString(memMiB), mibString(diskMiB))
+	if name == "" {
+		return figures
+	}
+	return name + " (" + figures + ")"
+}
+
+// startsAt is a STARTS AT cell: the start size's name, or "needs medium"
+// when the plan cannot run the template; vCPU and memory in place of a size
+// without a name; "-" when the gateway states neither.
+func startsAt(start, required *sizeView) string {
+	short := func(s *sizeView) string {
+		if s.Name != "" {
+			return s.Name
+		}
+		return fmt.Sprintf("%d vCPU, %s", s.CPUCount, mibString(s.MemoryMB))
+	}
+	switch {
+	case start != nil:
+		return short(start)
+	case required != nil:
+		return "needs " + short(required)
+	}
+	return "-"
 }
 
 func viewOfTemplate(t *api.Template) templateView {
@@ -73,7 +137,8 @@ func viewOfTemplate(t *api.Template) templateView {
 		CPUCount: t.CPUCount, MemoryMB: t.MemoryMB, DiskSizeMB: t.DiskSizeMB, Builds: t.BuildCount, EnvdVersion: t.EnvdVersion,
 		Public: t.Public, CreatedAt: t.CreatedAt.UTC().Format(time.RFC3339), UpdatedAt: t.UpdatedAt.UTC().Format(time.RFC3339),
 		ImageBytes: t.ImageBytes, StorageBytes: t.StorageBytes,
-		LastBuildID: t.LastBuildID, LastBuildStatus: t.LastBuildStatus, LastBuildError: t.LastBuildError}
+		LastBuildID: t.LastBuildID, LastBuildStatus: t.LastBuildStatus, LastBuildError: t.LastBuildError,
+		StartSize: startSizeView(t.StartSize), RequiredSize: startSizeView(t.RequiredSize)}
 }
 
 // templateStatus is a template's status as list prints it: the build status,
@@ -147,6 +212,14 @@ func newTemplateListCmd(a *app) *cobra.Command {
 		Short:   "List your templates (--all: the built-in ones too)",
 		Long: `List the templates your team built, with their build status and size.
 
+MIN CPU, MIN MEMORY and MIN DISK are the template's own figures, the least a
+sandbox from it runs with. STARTS AT is the size a sandbox from it starts at
+without --size, on your plan (vCPU and memory when that is the template's own
+size), or "needs" and the smallest size it needs when your plan has no size
+it fits; "-" when the server does not say, as for a template with no ready
+build, in which case it depends on your plan; see
+https://compute.anonalabs.com/docs/concepts/sizes.
+
 SIZE is the image size of a template's current build. The last line is your
 team's usage against its plan: templates, and template storage in GiB. Each
 template also keeps the build before its current one, so you can roll back,
@@ -157,7 +230,9 @@ column adds up to. Built-in templates never count.
 node, desktop, ...), from the template catalog, with a SOURCE
 column (built-in or custom). Built-in templates are listed when the platform
 has them registered and ready; when the list cannot be confirmed, STATUS says
-"unverified".`,
+"unverified". MIN CPU and MIN MEMORY are filled for custom templates only: a
+built-in's minimum is set by the platform (see template info). STARTS AT is
+"-" wherever the server does not state one.`,
 		Args: noArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cl, _, err := a.client()
@@ -184,11 +259,12 @@ has them registered and ready; when the list cannot be confirmed, STATUS says
 				return nil
 			}
 			tw := tabwriter.NewWriter(a.stdout, 0, 0, 2, ' ', 0)
-			fmt.Fprintln(tw, "NAME\tTEMPLATE ID\tSTATUS\tCPU\tMEMORY\tDISK\tSIZE\tBUILDS\tUPDATED")
+			fmt.Fprintln(tw, "NAME\tTEMPLATE ID\tSTATUS\tMIN CPU\tMIN MEMORY\tMIN DISK\tSTARTS AT\tSIZE\tBUILDS\tUPDATED")
 			for _, t := range ts {
 				st := templateStatus(&t)
-				fmt.Fprintf(tw, "%s\t%s\t%s\t%d\t%d MiB\t%d MiB\t%s\t%d\t%s\n", strings.Join(t.Names, ","), t.TemplateID, st, t.CPUCount, t.MemoryMB,
-					t.DiskSizeMB, formatBytes(t.StorageBytes), t.BuildCount, t.UpdatedAt.Local().Format(time.DateTime))
+				start := startsAt(startSizeView(t.StartSize), startSizeView(t.RequiredSize))
+				fmt.Fprintf(tw, "%s\t%s\t%s\t%d\t%d MiB\t%d MiB\t%s\t%s\t%d\t%s\n", strings.Join(t.Names, ","), t.TemplateID, st, t.CPUCount, t.MemoryMB,
+					t.DiskSizeMB, start, formatBytes(t.StorageBytes), t.BuildCount, t.UpdatedAt.Local().Format(time.DateTime))
 			}
 			if err := tw.Flush(); err != nil {
 				return err
@@ -206,14 +282,19 @@ has them registered and ready; when the list cannot be confirmed, STATUS says
 
 // templateRow is one line of `template list --all`.
 type templateRow struct {
-	Name        string   `json:"name"`
-	TemplateID  string   `json:"template_id"`
-	Aliases     []string `json:"aliases,omitempty"`
-	Source      string   `json:"source"` // built-in | custom
-	Status      string   `json:"status"`
-	CPUCount    *int     `json:"cpu_count,omitempty"`
-	MemoryMB    *int     `json:"memory_mb,omitempty"`
-	Description string   `json:"description,omitempty"`
+	Name       string   `json:"name"`
+	TemplateID string   `json:"template_id"`
+	Aliases    []string `json:"aliases,omitempty"`
+	Source     string   `json:"source"` // built-in | custom
+	Status     string   `json:"status"`
+	CPUCount   *int     `json:"cpu_count,omitempty"`
+	MemoryMB   *int     `json:"memory_mb,omitempty"`
+	// StartSize and RequiredSize are set only when the gateway states them
+	// (GET /v2/templates for a custom template, the catalog entry for the
+	// rest); never derived in the CLI.
+	StartSize    *sizeView `json:"start_size,omitempty"`
+	RequiredSize *sizeView `json:"required_size,omitempty"`
+	Description  string    `json:"description,omitempty"`
 }
 
 // catalogRows merges the template catalog (built-in and launchable custom
@@ -233,7 +314,8 @@ func catalogRows(cat *api.Catalog, custom []api.Template) []templateRow {
 				continue
 			}
 			rows = append(rows, templateRow{Name: first(e.Label, e.TemplateID), TemplateID: e.TemplateID, Aliases: e.Aliases,
-				Source: "built-in", Status: builtInStatus, CPUCount: e.CPUCount, MemoryMB: e.MemoryMB, Description: e.Description})
+				Source: "built-in", Status: builtInStatus, CPUCount: e.CPUCount, MemoryMB: e.MemoryMB, StartSize: startSizeView(e.StartSize),
+				RequiredSize: startSizeView(e.RequiredSize), Description: e.Description})
 		}
 	}
 	for i := range custom {
@@ -246,7 +328,7 @@ func catalogRows(cat *api.Catalog, custom []api.Template) []templateRow {
 			name = t.Names[0]
 		}
 		rows = append(rows, templateRow{Name: name, TemplateID: t.TemplateID, Aliases: t.Names, Source: "custom", Status: st,
-			CPUCount: &cpu, MemoryMB: &mem})
+			CPUCount: &cpu, MemoryMB: &mem, StartSize: startSizeView(t.StartSize), RequiredSize: startSizeView(t.RequiredSize)})
 	}
 	if cat != nil {
 		for _, e := range cat.Templates {
@@ -254,7 +336,8 @@ func catalogRows(cat *api.Catalog, custom []api.Template) []templateRow {
 				continue
 			}
 			rows = append(rows, templateRow{Name: first(e.Label, e.TemplateID), TemplateID: e.TemplateID, Aliases: e.Aliases,
-				Source: "custom", Status: builtInStatus, CPUCount: e.CPUCount, MemoryMB: e.MemoryMB})
+				Source: "custom", Status: builtInStatus, CPUCount: e.CPUCount, MemoryMB: e.MemoryMB, StartSize: startSizeView(e.StartSize),
+				RequiredSize: startSizeView(e.RequiredSize)})
 		}
 	}
 	return rows
@@ -302,9 +385,16 @@ func (a *app) listAllTemplates(cl *api.Client) error {
 		return strconv.Itoa(*p) + unit
 	}
 	tw := tabwriter.NewWriter(a.stdout, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(tw, "NAME\tSOURCE\tSTATUS\tTEMPLATE ID\tCPU\tMEMORY\tDESCRIPTION")
+	fmt.Fprintln(tw, "NAME\tSOURCE\tSTATUS\tTEMPLATE ID\tMIN CPU\tMIN MEMORY\tSTARTS AT\tDESCRIPTION")
 	for _, r := range rows {
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", r.Name, r.Source, r.Status, r.TemplateID, size(r.CPUCount, ""), size(r.MemoryMB, " MiB"), r.Description)
+		// A built-in's image figures are not a minimum (the platform sets
+		// that) nor what a sandbox gets, so the text leaves them out;
+		// --json keeps them.
+		cpu, mem := size(r.CPUCount, ""), size(r.MemoryMB, " MiB")
+		if r.Source == "built-in" {
+			cpu, mem = "-", "-"
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", r.Name, r.Source, r.Status, r.TemplateID, cpu, mem, startsAt(r.StartSize, r.RequiredSize), r.Description)
 	}
 	return tw.Flush()
 }
@@ -336,6 +426,9 @@ func newTemplateInfoCmd(a *app) *cobra.Command {
 				}
 			}
 			v := viewOfTemplate(&t.Template)
+			if v.StartSize == nil && v.RequiredSize == nil && entry != nil {
+				v.StartSize, v.RequiredSize = startSizeView(entry.StartSize), startSizeView(entry.RequiredSize)
+			}
 			builtIn := entry != nil && entry.Public
 			if builtIn {
 				catalogSize(&v, entry)
@@ -343,7 +436,11 @@ func newTemplateInfoCmd(a *app) *cobra.Command {
 			if a.json() {
 				out := map[string]any{"template": v, "builds": t.Builds}
 				if entry != nil {
-					out["sizes"] = map[string]any{"minimum": entry.MinimumSize, "default": entry.DefaultSize, "eligible": entry.Sizes}
+					eligible := entry.Sizes
+					if eligible == nil {
+						eligible = []api.SizeOption{} // [] when nothing fits, never null
+					}
+					out["sizes"] = map[string]any{"minimum": entry.MinimumSize, "default": entry.DefaultSize, "eligible": eligible}
 				}
 				a.emit(out)
 				return nil
@@ -355,11 +452,36 @@ func newTemplateInfoCmd(a *app) *cobra.Command {
 			if v.LastBuildStatus == "error" {
 				fmt.Fprintf(tw, "Last build\tfailed (%s): %s; sandboxes start from the last ready build\n", v.LastBuildID, v.LastBuildError)
 			}
-			fmt.Fprintf(tw, "CPU\t%d\n", v.CPUCount)
-			fmt.Fprintf(tw, "Memory\t%d MiB\n", v.MemoryMB)
-			fmt.Fprintf(tw, "Disk\t%d MiB\n", v.DiskSizeMB)
+			// A built-in's image figures say nothing a user can act on: its
+			// minimum is set by the platform (Minimum size, below) and can
+			// be under them (base is built at 2 vCPU and starts at small,
+			// 1 vCPU), so the text leaves them out; --json keeps them.
+			if !builtIn {
+				fmt.Fprintf(tw, "Minimum\t%d vCPU, %d MiB memory, %d MiB disk\n", v.CPUCount, v.MemoryMB, v.DiskSizeMB)
+			}
+			// noneFits: the catalog says no size on the plan meets the
+			// template's minimum. A "Minimum size" line beside "Sizes none
+			// on your plan" contradicted itself, so the need is shown
+			// instead - unless the server states a start size, as for a
+			// template it starts at its own figures (a downgraded disk):
+			// that create succeeds, and promising a refusal would be wrong.
+			noneFits := entry != nil && entry.MinimumSize != "" && len(entry.Sizes) == 0
+			switch {
+			case v.StartSize != nil:
+				s := v.StartSize
+				fmt.Fprintf(tw, "Starts at\t%s without --size, on your plan\n", sizeDesc(s.Name, s.CPUCount, s.MemoryMB, s.DiskSizeMB))
+			case v.RequiredSize != nil:
+				s := v.RequiredSize
+				fmt.Fprintf(tw, "Needs at least\t%s, which isn't on your plan\n", sizeDesc(s.Name, s.CPUCount, s.MemoryMB, s.DiskSizeMB))
+			case noneFits:
+				fmt.Fprintf(tw, "Needs at least\t%s, which isn't on your plan\n", entry.MinimumSize)
+			default:
+				fmt.Fprintf(tw, "Starts at\tnot stated by this server; it depends on your plan (see %s)\n", sizesDocs)
+			}
 			if entry != nil && entry.MinimumSize != "" {
-				fmt.Fprintf(tw, "Minimum size\t%s\n", minimumSizeLine(entry, builtIn))
+				if !noneFits {
+					fmt.Fprintf(tw, "Minimum size\t%s\n", minimumSizeLine(entry, builtIn))
+				}
 				fmt.Fprintf(tw, "Sizes\t%s\n", sizeList(entry))
 			}
 			if v.ImageBytes > 0 {
@@ -831,23 +953,23 @@ func catalogSize(v *templateView, e *api.CatalogEntry) {
 
 // minimumSizeLine is the "Minimum size" line of `template info`. A template
 // your team built has its own vCPU, memory and disk as its minimum, so the
-// smallest size is the one that meets the figures printed above it. A
-// built-in template's minimum is set by the platform instead, and can be
-// below the size it runs at without --size: base runs at 2 vCPU but can be
-// created at small (1 vCPU). Saying "the figures above are minimums" there
-// contradicted the line it was printed under.
+// smallest size is the one that meets the Minimum line above it. A built-in
+// template's minimum is set by the platform instead, and can be below the
+// figures its image was built with: base is built at 2 vCPU and can be
+// created at small (1 vCPU). Neither line says what a sandbox gets without
+// --size; that is the Starts at line, and only when the gateway states it.
 func minimumSizeLine(e *api.CatalogEntry, builtIn bool) string {
-	if !builtIn {
-		return e.MinimumSize + " (its CPU, memory and disk above are minimums)"
-	}
-	desc := ""
+	name := e.MinimumSize
 	for _, o := range e.Sizes {
 		if o.Name == e.MinimumSize {
-			desc = fmt.Sprintf(" (%d vCPU, %d GiB, %d GiB disk)", o.CPUCount, o.MemoryMB/1024, o.DiskSizeMB/1024)
+			name = sizeDesc(o.Name, o.CPUCount, o.MemoryMB, o.DiskSizeMB)
 			break
 		}
 	}
-	return e.MinimumSize + desc + ", set for this built-in template; without --size it runs at the CPU, memory and disk above"
+	if !builtIn {
+		return name + ", the smallest that meets the minimum above"
+	}
+	return name + ", set for this built-in template"
 }
 
 // sizeList is the sizes a template may be created at, the default marked.
@@ -857,7 +979,7 @@ func sizeList(e *api.CatalogEntry) string {
 	}
 	parts := make([]string, 0, len(e.Sizes))
 	for _, o := range e.Sizes {
-		p := fmt.Sprintf("%s (%d vCPU, %d GiB, %d GiB disk)", o.Name, o.CPUCount, o.MemoryMB/1024, o.DiskSizeMB/1024)
+		p := sizeDesc(o.Name, o.CPUCount, o.MemoryMB, o.DiskSizeMB)
 		if o.Name == e.DefaultSize {
 			p += " default"
 		}

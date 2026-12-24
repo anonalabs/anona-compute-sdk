@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"net/http"
 	"os"
 	"strconv"
 	"strings"
@@ -234,7 +235,7 @@ type createOpts struct {
 func (o *createOpts) register(c *cobra.Command) {
 	f := c.Flags()
 	f.StringVarP(&o.template, "template", "t", "", "template ID or alias (default: profile default_template, else \"base\")")
-	f.StringVar(&o.fromSnapshot, "from-snapshot", "", "start from a named snapshot (its ID or name) instead of a template: its memory, disk, size and network policy")
+	f.StringVar(&o.fromSnapshot, "from-snapshot", "", "start from a named snapshot (its ID or name) instead of a template: its memory, disk and size, and its network policy unless a network flag (--no-internet, --allow-out, --vault-inject, --network-file) replaces it")
 	f.StringVar(&o.size, "size", "", "sandbox size: small (1 vCPU, 2 GiB, 10 GiB disk), medium (2, 4 GiB, 20 GiB), large (4, 8 GiB, 40 GiB) or xl (8, 16 GiB, 80 GiB); default: the smallest size that meets the template's minimum (small for base, medium for desktop, agent-desktop, android and android-headless)")
 	f.BoolVar(&o.tailscale, "tailscale", false, "join the sandbox to your tailnet (connect Tailscale first: anona-compute integrations tailscale connect)")
 	f.StringVar(&o.timeout, "timeout", "300s", "sandbox lifetime before it is deleted or paused (e.g. 300s, 1h), or \"never\" for no time limit")
@@ -255,8 +256,9 @@ func (o *createOpts) register(c *cobra.Command) {
 func (o *createOpts) request(defaultTemplate string) (api.NewSandboxV2, error) {
 	req := api.NewSandboxV2{TemplateID: o.template}
 	if o.fromSnapshot != "" {
-		// A snapshot restores at its own size and under the network policy
-		// of the sandbox it was taken of; the gateway refuses either set here.
+		// A snapshot restores at its own size; the gateway refuses another
+		// one. Network flags are passed on: they replace the snapshot's
+		// network policy, or the server refuses them (explainCreateError).
 		switch {
 		case o.template != "":
 			return req, usageErr("--from-snapshot and --template: give one")
@@ -264,8 +266,6 @@ func (o *createOpts) request(defaultTemplate string) (api.NewSandboxV2, error) {
 			return req, usageErr("--size cannot be used with --from-snapshot: a snapshot restores at the size it was taken at")
 		case o.tailscale:
 			return req, usageErr("--tailscale cannot be used with --from-snapshot: a snapshot does not carry a tailnet membership")
-		case o.noInternet || len(o.allowOut) > 0 || len(o.vaultInject) > 0 || o.networkFile != "":
-			return req, usageErr("network flags cannot be used with --from-snapshot: the sandbox runs under the network policy of the sandbox the snapshot was taken of")
 		}
 		req.TemplateID = o.fromSnapshot
 	}
@@ -363,9 +363,10 @@ lists them). A template your team built has its own vCPU, memory and disk as
 its minimum. A built-in template's minimum is set for it instead: small for
 base, python, node and code-interpreter, medium for desktop, agent-desktop,
 android and android-headless.
-Without --size the sandbox runs at that minimum, on every plan: small for
-base, medium for desktop. The first sandbox
-at a size a template was not built at takes longer while that size is
+Without --size the sandbox starts at the size the server reports for the
+template on your plan (Starts at, in ` + "`anona-compute template info`" + `); when
+your plan has no size the template fits, the create is refused. The first
+sandbox at a size a template was not built at takes longer while that size is
 prepared.
 
 A create is retried only when the server says it is safe (Should-Retry: true,
@@ -427,10 +428,24 @@ summary, and the command exits non-zero if any create failed.`,
 	return c
 }
 
-// explainCreateError adds the network-ceiling hint that fits how the create
-// was asked for; any other error is returned as it is.
+// snapshotNetworkRefusal starts the server's refusal of network settings on a
+// create from a snapshot where it does not take them. Its error_code is the
+// generic invalid_request, so the message is what tells it apart.
+const snapshotNetworkRefusal = "network settings cannot be given when creating from snapshot "
+
+// explainCreateError adds a hint that fits how the create was asked for: to a
+// refusal of network settings on a snapshot, and to a network-ceiling one.
+// Any other error is returned as it is.
 func (o *createOpts) explainCreateError(err error) error {
-	if o.fromSnapshot != "" {
+	// Not only with --from-snapshot: --template takes a snapshot's name too.
+	var e *api.Error
+	if errors.As(err, &e) && e.Status == http.StatusBadRequest && strings.HasPrefix(e.Message, snapshotNetworkRefusal) {
+		return fmt.Errorf("%w\nNetwork settings on a create from a snapshot are not available on this account or server yet. "+
+			"Create it without the network flags; the sandbox then starts with the snapshot's network policy, "+
+			"which `anona-compute network SANDBOX_ID` changes.", err)
+	}
+	networkFlags := o.noInternet || len(o.allowOut) > 0 || len(o.vaultInject) > 0 || o.networkFile != ""
+	if o.fromSnapshot != "" && !networkFlags {
 		return explainCeiling(err, ceilingFromSnapshot)
 	}
 	return explainCeiling(err, ceilingCreate)

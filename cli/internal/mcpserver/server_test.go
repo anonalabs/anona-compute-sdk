@@ -349,6 +349,10 @@ func TestListTemplates(t *testing.T) {
 	if tpl["template_id"] != "abc123" || tpl["status"] != "ready" || tpl["names"].([]any)[0] != "my-env" || tpl["updated_at"] != "2026-10-28T10:05:00Z" {
 		t.Fatalf("template %v", tpl)
 	}
+	// The fake gateway does not state a start size: none is invented.
+	if _, ok := tpl["start_size"]; ok {
+		t.Fatalf("start_size from a gateway that does not state one: %v", tpl)
+	}
 	if len(builtin) != len(fakee2b.DefaultPlatform) {
 		t.Fatalf("built-in templates %d, want %d: %v", len(builtin), len(fakee2b.DefaultPlatform), out)
 	}
@@ -377,6 +381,83 @@ func TestListTemplatesWithoutCatalog(t *testing.T) {
 	ts := out["templates"].([]any)
 	if len(ts) != 1 || ts[0].(map[string]any)["builtin"] != false {
 		t.Fatalf("templates %v", out)
+	}
+}
+
+// TestListTemplatesStartSize: a gateway that states startSize has it passed
+// through as start_size, beside the template's own figures, unchanged.
+func TestListTemplatesStartSize(t *testing.T) {
+	cs, fake := connect(t, true)
+	fake.NoCatalog = true
+	fake.Templates = []map[string]any{{"templateID": "abc123", "buildID": "b1", "cpuCount": 2, "memoryMB": 1024, "buildStatus": "ready",
+		"names": []string{"my-env"}, "updatedAt": "2026-10-28T10:05:00Z",
+		"startSize": map[string]any{"name": "small", "cpuCount": 1, "memoryMB": 2048, "diskSizeMB": 10240}}}
+	out, res := call(t, cs, "list_templates", map[string]any{})
+	if res.IsError {
+		t.Fatalf("list_templates: %v", res.Content)
+	}
+	tpl := out["templates"].([]any)[0].(map[string]any)
+	ss, _ := tpl["start_size"].(map[string]any)
+	if ss == nil || ss["name"] != "small" || ss["cpu_count"] != float64(1) || ss["memory_mb"] != float64(2048) || ss["disk_size_mb"] != float64(10240) {
+		t.Fatalf("start_size %v", tpl)
+	}
+	if tpl["cpu_count"] != float64(2) || tpl["memory_mb"] != float64(1024) {
+		t.Fatalf("the template's own figures changed: %v", tpl)
+	}
+}
+
+// TestListTemplatesCatalogStartSize: a built-in has start_size only when the
+// catalog states startSize; it is never derived from defaultSize.
+func TestListTemplatesCatalogStartSize(t *testing.T) {
+	cs, fake := connect(t, true)
+	small := map[string]any{"name": "small", "cpuCount": 1, "memoryMB": 2048, "diskSizeMB": 10240}
+	fake.CatalogFields = map[string]map[string]any{
+		"base":   {"cpuCount": 2, "memoryMB": 1024, "defaultSize": "small", "startSize": small},
+		"python": {"cpuCount": 2, "memoryMB": 1024, "defaultSize": "small"},
+	}
+	out, res := call(t, cs, "list_templates", map[string]any{})
+	if res.IsError {
+		t.Fatalf("list_templates: %v", res.Content)
+	}
+	byID := map[string]map[string]any{}
+	for _, x := range out["templates"].([]any) {
+		m := x.(map[string]any)
+		byID[m["template_id"].(string)] = m
+	}
+	if ss, _ := byID["base"]["start_size"].(map[string]any); ss == nil || ss["name"] != "small" || ss["cpu_count"] != float64(1) || byID["base"]["cpu_count"] != float64(2) {
+		t.Fatalf("base %v", byID["base"])
+	}
+	if _, ok := byID["python"]["start_size"]; ok {
+		t.Fatalf("python derives a start size: %v", byID["python"])
+	}
+}
+
+// TestListTemplatesRequiredSize: on a plan too small for a template the
+// gateway sends requiredSize instead of startSize, passed through as
+// required_size, for a built-in (catalog) and a custom template alike.
+func TestListTemplatesRequiredSize(t *testing.T) {
+	cs, fake := connect(t, true)
+	medium := map[string]any{"name": "medium", "cpuCount": 2, "memoryMB": 4096, "diskSizeMB": 20480}
+	fake.CatalogFields = map[string]map[string]any{"desktop": {"cpuCount": 2, "memoryMB": 4096, "requiredSize": medium}}
+	fake.Templates = []map[string]any{{"templateID": "t-big", "cpuCount": 6, "memoryMB": 12288, "buildStatus": "ready", "names": []string{"big"},
+		"updatedAt": "2026-10-28T10:05:00Z", "requiredSize": map[string]any{"cpuCount": 6, "memoryMB": 12288, "diskSizeMB": 4096}}}
+	out, res := call(t, cs, "list_templates", map[string]any{})
+	if res.IsError {
+		t.Fatalf("list_templates: %v", res.Content)
+	}
+	byID := map[string]map[string]any{}
+	for _, x := range out["templates"].([]any) {
+		m := x.(map[string]any)
+		byID[m["template_id"].(string)] = m
+	}
+	if rs, _ := byID["desktop"]["required_size"].(map[string]any); rs == nil || rs["name"] != "medium" || byID["desktop"]["start_size"] != nil {
+		t.Fatalf("desktop %v", byID["desktop"])
+	}
+	if rs, _ := byID["t-big"]["required_size"].(map[string]any); rs == nil || rs["cpu_count"] != float64(6) || rs["name"] != nil || byID["t-big"]["start_size"] != nil {
+		t.Fatalf("t-big %v", byID["t-big"])
+	}
+	if _, ok := byID["base"]["required_size"]; ok {
+		t.Fatalf("base %v", byID["base"])
 	}
 }
 
@@ -614,5 +695,22 @@ func TestListSandboxesPaging(t *testing.T) {
 	}
 	if _, res := call(t, cs, "list_sandboxes", map[string]any{"limit": 101}); !res.IsError {
 		t.Fatal("limit 101 accepted")
+	}
+}
+
+// internet: true on a snapshot create would be ignored by the server, so the
+// tool refuses it before any request; false is still sent.
+func TestCreateFromSnapshotRefusesInternetTrue(t *testing.T) {
+	cs, fake := connect(t, false)
+	n := len(fake.Requests())
+	_, res := call(t, cs, "create_sandbox", map[string]any{"template": "snap_0123456789abcdef01234567", "internet": true})
+	if !res.IsError || !strings.Contains(errText(res), "no effect when creating from a snapshot") {
+		t.Fatalf("internet true on a snapshot: %v", res.Content)
+	}
+	if len(fake.Requests()) != n {
+		t.Fatal("a refused create sent a request")
+	}
+	if _, res := call(t, cs, "create_sandbox", map[string]any{"template": "base", "internet": true}); res.IsError {
+		t.Fatalf("internet true on a template refused: %v", res.Content)
 	}
 }

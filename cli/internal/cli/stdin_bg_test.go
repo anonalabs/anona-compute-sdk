@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -165,8 +166,25 @@ func TestExecBackgroundReturnsWhileRunning(t *testing.T) {
 	if el := time.Since(start); el > 6*time.Second {
 		t.Fatalf("exec -b waited %v for an 8 s command", el)
 	}
-	if _, err := strconv.Atoi(strings.TrimSpace(r.stdout)); err != nil {
+	pid, err := strconv.Atoi(strings.TrimSpace(r.stdout))
+	if err != nil {
 		t.Fatalf("background stdout %q", r.stdout)
+	}
+	// The fake sandbox runs the command on this machine in its own process
+	// group. End it before the temporary directory is removed (cleanups run
+	// last first), or it writes into the directory after it is gone.
+	t.Cleanup(func() { killGroup(t, pid) })
+}
+
+// killGroup kills process group pid and waits until it is gone.
+func killGroup(t *testing.T, pid int) {
+	t.Helper()
+	_ = syscall.Kill(-pid, syscall.SIGKILL)
+	for end := time.Now().Add(5 * time.Second); syscall.Kill(-pid, 0) == nil; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Errorf("process group %d still there 5 s after SIGKILL", pid)
+			return
+		}
 	}
 }
 
@@ -195,8 +213,14 @@ func TestExecBackgroundOutput(t *testing.T) {
 		t.Fatalf("no hint %q in %q", want, r.stderr)
 	}
 
-	// While it runs: ps shows it, output shows what it wrote so far.
-	time.Sleep(150 * time.Millisecond)
+	// While it runs: ps shows it, output shows what it wrote so far. Its
+	// first lines are waited for (it then sleeps 3 s), not slept past.
+	for end := time.Now().Add(2 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		r = e.run("output", id, pid)
+		if r.stdout == "out1\n" && strings.HasPrefix(r.stderr, "err1\n") || time.Now().After(end) {
+			break
+		}
+	}
 	ps := e.must("ps", id)
 	if !strings.Contains(ps.stdout, pid) || !strings.Contains(ps.stdout, "saved") || !strings.Contains(ps.stdout, "sleep 3") || strings.Contains(ps.stdout, "anona-compute background") {
 		t.Fatalf("ps: %q", ps.stdout)
