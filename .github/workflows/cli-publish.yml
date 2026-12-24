@@ -506,7 +506,7 @@ jobs:
             echo "  npm dist-tag add @anona-labs/$p@$VERSION latest"
           done
           echo "  push tag cli/v$VERSION at $rel_commit"
-          echo "  gh release edit cli-v$VERSION --prerelease=false --latest"
+          echo "  gh release edit cli-v$VERSION --prerelease=false --latest --notes-file <notes without the test-release lines, with the go install line>"
 
   promote-npm:
     needs: promote-check
@@ -575,5 +575,22 @@ jobs:
             git tag -a "$tag" -m "CLI $VERSION" "$want"
             git push origin "refs/tags/$tag"
           fi
-          gh release edit "cli-v$VERSION" --repo "$GITHUB_REPOSITORY" --prerelease=false --latest
+          # The notes were written for a test release: drop the "Test release"
+          # line and give the go install line, now that cli/v$VERSION exists.
+          # Idempotent: notes already corrected come out unchanged.
+          gh release view "cli-v$VERSION" --repo "$GITHUB_REPOSITORY" --json body --jq .body > notes.md
+          go_line="- Go: \`go install github.com/anonalabs/anona-compute-sdk/cli/cmd/anona-compute@v$VERSION\`"
+          GO_LINE="$go_line" python3 - notes.md <<'PY'
+          import os, re, sys
+          p = sys.argv[1]
+          s = open(p).read()
+          s = re.sub(r"\ATest release, published to the npm tag `[^`]*`\.\n\n", "", s)
+          s = s.replace("- Go: available once this test release is promoted.", os.environ["GO_LINE"])
+          open(p, "w").write(s)
+          PY
+          if grep -qE '^Test release|available once this test release' notes.md; then
+            echo "release notes still read as a test release; not editing" >&2
+            exit 1
+          fi
+          gh release edit "cli-v$VERSION" --repo "$GITHUB_REPOSITORY" --prerelease=false --latest --notes-file notes.md
           gh release view "cli-v$VERSION" --repo "$GITHUB_REPOSITORY" --json tagName,isPrerelease
