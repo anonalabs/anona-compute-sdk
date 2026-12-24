@@ -21,17 +21,18 @@ export const DEFAULT_API_URL = `https://api.${DEFAULT_DOMAIN}`;
 export const DOMAIN_ENV = "E2B_DOMAIN";
 
 /**
- * Anona variable -> E2B variable. An `ANONA_*` value is used only when the E2B
- * variable is unset. The `anona-compute` CLI's `ANONA_COMPUTE_*` names come
- * last: they count only when neither the E2B nor the `ANONA_` name is set.
+ * Anona variable -> the E2B variable it is copied to, in the order they are read:
+ * the `anona-compute` CLI's `ANONA_COMPUTE_*` first, then `ANONA_*`, and `E2B_*`
+ * only when neither Anona name is set (since 0.6.0; before, `E2B_*` came first),
+ * as in the CLI.
  */
 export const ENV_MAP = {
-  ANONA_API_KEY: "E2B_API_KEY",
-  ANONA_DOMAIN: "E2B_DOMAIN",
-  ANONA_API_URL: "E2B_API_URL",
   ANONA_COMPUTE_API_KEY: "E2B_API_KEY",
   ANONA_COMPUTE_DOMAIN: "E2B_DOMAIN",
   ANONA_COMPUTE_API_URL: "E2B_API_URL",
+  ANONA_API_KEY: "E2B_API_KEY",
+  ANONA_DOMAIN: "E2B_DOMAIN",
+  ANONA_API_URL: "E2B_API_URL",
 } as const;
 
 export interface AnonaDefaults {
@@ -55,11 +56,23 @@ export function computeKey(value: string | undefined): string | undefined {
   return value && /^(ac_|e2b_)/.test(value) ? value : undefined;
 }
 
-/** Setting -> the variables that can supply it, in the order they are read: the first one set wins. */
+/**
+ * Setting -> the variables that can supply it, in the order they are read: the
+ * first one set wins. An option (or a value given to `configure()`) beats all of
+ * them. `sdk/testdata/settings-precedence.json` holds the cases both SDKs are
+ * tested on.
+ */
 const ENV_SOURCES: Record<keyof AnonaDefaults, readonly string[]> = {
-  apiKey: ["E2B_API_KEY", "ANONA_API_KEY", "ANONA_COMPUTE_API_KEY"],
-  domain: ["E2B_DOMAIN", "ANONA_DOMAIN", "ANONA_COMPUTE_DOMAIN"],
-  apiUrl: ["E2B_API_URL", "ANONA_API_URL", "ANONA_COMPUTE_API_URL"],
+  apiKey: ["ANONA_COMPUTE_API_KEY", "ANONA_API_KEY", "E2B_API_KEY"],
+  domain: ["ANONA_COMPUTE_DOMAIN", "ANONA_DOMAIN", "E2B_DOMAIN"],
+  apiUrl: ["ANONA_COMPUTE_API_URL", "ANONA_API_URL", "E2B_API_URL"],
+};
+
+/** Setting -> the E2B variable the stock SDK reads it from. */
+const E2B_NAMES: Record<keyof AnonaDefaults, string> = {
+  apiKey: "E2B_API_KEY",
+  domain: "E2B_DOMAIN",
+  apiUrl: "E2B_API_URL",
 };
 
 /**
@@ -113,22 +126,20 @@ function envConflicts(e: Env, explicit?: AnonaDefaults): Pending {
   const isProcessEnv = typeof process !== "undefined" && e === process.env;
   for (const [setting, names] of Object.entries(ENV_SOURCES) as [keyof AnonaDefaults, readonly string[]][]) {
     if (settled.has(setting) || explicit?.[setting]) continue;
-    const found = names.filter((n) => (n === "ANONA_API_KEY" ? computeKey(e[n]) : e[n]));
+    const found = names.filter((n) => {
+      const v = n === "ANONA_API_KEY" ? computeKey(e[n]) : e[n];
+      if (!v) return false;
+      // An E2B variable still holding this SDK's copy, or configure()'s value,
+      // is not something the user set beside the Anona one.
+      const copy = isProcessEnv ? copied.get(n) : undefined;
+      return !(copy && copy.value === v) && !(isProcessEnv && configured.get(n) === v);
+    });
     if (new Set(found.map((n) => e[n])).size < 2) continue;
     const listed =
       found.length === 2
         ? `${found[0]} and ${found[1]} are both set`
         : `${found.slice(0, -1).join(", ")} and ${found[found.length - 1]} are all set`;
-    const first = found[0] as string;
-    const copy = isProcessEnv ? copied.get(first) : undefined;
-    const used = copy && copy.value === e[first] ? `${first} (copied from ${copy.from} earlier in this process)` : first;
-    // 0.6.0 reads the names the other way round: ANONA_COMPUTE_*, ANONA_*, E2B_*.
-    const future = found[found.length - 1] as string;
-    out.push([
-      setting,
-      `anona-compute: ${listed} with different values; using ${used}. ` +
-        `From 0.6.0 ${future} will be used. Set only one of them.`,
-    ]);
+    out.push([setting, `anona-compute: ${listed} with different values; using ${found[0]}. Set only one of them.`]);
   }
   return out;
 }
@@ -163,7 +174,31 @@ export function domainApiUrl(explicit: ExplicitOpts | undefined, e: Env = env())
 }
 
 /**
- * Connection options that point the SDK at Anona unless `E2B_*` says otherwise.
+ * `[value, source]` of a setting as given, without deriving anything: source is
+ * "option", "code" (`configure()`), the variable it comes from, or undefined.
+ * Order: the option, `configure()`'s value, then `ANONA_COMPUTE_*`, `ANONA_*`,
+ * `E2B_*`. `ANONA_API_KEY` counts only with a compute key. An `E2B_*` variable
+ * holding `applyEnv`'s copy reports the variable it was copied from.
+ */
+export function resolveSetting(
+  setting: keyof AnonaDefaults,
+  explicit?: AnonaDefaults,
+  e: Env = env(),
+): [string | undefined, string | undefined] {
+  if (explicit?.[setting]) return [explicit[setting], "option"];
+  const e2b = E2B_NAMES[setting];
+  if (source(e2b, e) === "code") return [e[e2b], "code"];
+  for (const n of ENV_SOURCES[setting]) {
+    const v = n === "ANONA_API_KEY" ? computeKey(e[n]) : e[n];
+    if (v) return [v, n === e2b ? source(n, e) : n];
+  }
+  return [undefined, undefined];
+}
+
+/**
+ * Connection options resolved for Anona: each setting from `resolveSetting`
+ * (since 0.6.0 the Anona names beat `E2B_*`), passed explicitly so an `E2B_*`
+ * variable e2b reads itself cannot beat it.
  * Warns once (`AnonaConfigWarning`) when a setting's variables disagree, unless
  * `explicit` (the call's own options) sets it. A `domain` in `explicit` without
  * an `apiUrl` sets `apiUrl` to `https://api.<domain>`, ahead of any API URL
@@ -179,18 +214,19 @@ export function anonaDefaults(e: Env = env(), explicit?: ExplicitOpts): AnonaDef
   const derived = domainApiUrl(explicit, e);
   emitPending(envConflicts(e, derived ? { ...explicit, apiUrl: derived } : explicit));
   const out: AnonaDefaults = {};
-  if (!e.E2B_DOMAIN) out.domain = e.ANONA_DOMAIN || e.ANONA_COMPUTE_DOMAIN || DEFAULT_DOMAIN;
-  const key = computeKey(e.ANONA_API_KEY) || e.ANONA_COMPUTE_API_KEY;
-  if (!e.E2B_API_KEY && key) out.apiKey = key;
-  const url = e.ANONA_API_URL || e.ANONA_COMPUTE_API_URL;
-  if (!e.E2B_API_URL && url) out.apiUrl = url;
-  if (derived) out.apiUrl = derived;
+  const [key] = resolveSetting("apiKey", explicit, e);
+  if (key) out.apiKey = key;
+  out.domain = resolveSetting("domain", explicit, e)[0] || DEFAULT_DOMAIN;
+  const [url, decidedBy] = resolveApiUrl(e, { ...explicit, apiUrl: explicit?.apiUrl || derived }, []);
+  if (decidedBy !== "default" && decidedBy !== "E2B_DEBUG") out.apiUrl = url;
   return out;
 }
 
 /**
- * Copy `ANONA_*` values to the `E2B_*` names and default `E2B_DOMAIN`.
- * `ANONA_API_KEY` is copied only when it holds a compute key. Warns once
+ * Write each setting's value to its `E2B_*` name and default `E2B_DOMAIN`. The
+ * value is `configure()`'s, else the first set of `ANONA_COMPUTE_*`, `ANONA_*`
+ * and `E2B_*`, so an Anona variable overwrites a different `E2B_*` one (since
+ * 0.6.0). `ANONA_API_KEY` counts only when it holds a compute key. Warns once
  * (`AnonaConfigWarning`) when a setting's variables disagree.
  */
 export function applyEnv(e: Env = env()): void {
@@ -201,12 +237,11 @@ export function applyEnv(e: Env = env()): void {
   // Named as the variables were before copying, emitted after it.
   const pending = envConflicts(e);
   const isProcessEnv = typeof process !== "undefined" && e === process.env;
-  for (const [src, dst] of Object.entries(ENV_MAP)) {
-    const value = src === "ANONA_API_KEY" ? computeKey(e[src]) : e[src];
-    if (value && !e[dst]) {
-      e[dst] = value;
-      if (isProcessEnv) copied.set(dst, { from: src, value });
-    }
+  for (const [setting, dst] of Object.entries(E2B_NAMES) as [keyof AnonaDefaults, string][]) {
+    const [value, src] = resolveSetting(setting, undefined, e);
+    if (!value || !src || e[dst] === value) continue;
+    e[dst] = value;
+    if (isProcessEnv && src.startsWith("ANONA_")) copied.set(dst, { from: src, value });
   }
   if (!e.E2B_DOMAIN) e.E2B_DOMAIN = DEFAULT_DOMAIN;
   emitPending(pending);
@@ -329,38 +364,44 @@ function source(name: string, e: Env): string | undefined {
  * was passed in code, comes from `E2B_API_KEY`, or there is none.
  */
 function anonaKeyName(e: Env, explicit?: ExplicitOpts): string | undefined {
-  if (explicit?.apiKey) return undefined;
-  const src = source("E2B_API_KEY", e);
-  if (src !== undefined) return src.startsWith("ANONA_") ? src : undefined;
-  if (computeKey(e.ANONA_API_KEY)) return "ANONA_API_KEY";
-  if (e.ANONA_COMPUTE_API_KEY) return "ANONA_COMPUTE_API_KEY";
-  return undefined;
+  const [, src] = resolveSetting("apiKey", explicit, e);
+  return src?.startsWith("ANONA_") ? src : undefined;
 }
 
 /** `[API URL, what decided it]` as this SDK and E2B resolve it, with the variables in `hidden` treated as unset. */
 function resolveApiUrl(e: Env, explicit: ExplicitOpts | undefined, hidden: readonly string[]): [string, string] {
   const get = (n: string) => (hidden.includes(n) ? undefined : e[n] || undefined);
+  const first = (setting: "apiUrl" | "domain"): [string | undefined, string] => {
+    const e2b = E2B_NAMES[setting];
+    if (!hidden.includes(e2b) && source(e2b, e) === "code") return [e[e2b], "code"];
+    for (const n of ENV_SOURCES[setting]) {
+      const v = get(n);
+      if (v) return [v, n === e2b ? (source(n, e) ?? n) : n];
+    }
+    return [undefined, ""];
+  };
   if (explicit?.apiUrl) return [explicit.apiUrl, "option"];
   const debug = explicit?.debug ?? (get("E2B_DEBUG") || "false").toLowerCase() === "true";
   if (explicit?.domain && !debug) return [`https://api.${explicit.domain}`, "option"];
-  for (const n of ENV_SOURCES.apiUrl) {
-    const v = get(n);
-    if (v) return [v, n];
-  }
+  const [url, urlBy] = first("apiUrl");
+  if (url) return [url, urlBy];
   if (debug) return ["http://localhost:3000", "E2B_DEBUG"];
   if (explicit?.domain) return [`https://api.${explicit.domain}`, "option"];
-  for (const n of ENV_SOURCES.domain) {
-    const v = get(n);
-    if (v) return [`https://api.${v.trim()}`, n];
-  }
+  const [domain, domainBy] = first("domain");
+  if (domain) return [`https://api.${domain.trim()}`, domainBy];
   return [DEFAULT_API_URL, "default"];
+}
+
+/** `[API URL, what decided it]` for a request: "option", "code", the variable, "E2B_DEBUG" or "default". Resolves; sends nothing. */
+export function resolvedApiUrl(e: Env = env(), explicit?: ExplicitOpts): [string, string] {
+  return resolveApiUrl(e, explicit, []);
 }
 
 function refusal(variable: string, host: string | undefined, keyName: string): string {
   const where = host ? `points at ${host}` : "is set";
   return (
     `anona-compute: ${variable} ${where}, which may be another provider's host; refusing to send ` +
-    `${keyName} there. Set E2B_API_KEY for that host, unset ${variable}, or use ANONA_COMPUTE_DOMAIN ` +
+    `${keyName} there. Use E2B_API_KEY (and unset ${keyName}) for that host, unset ${variable}, or use ANONA_COMPUTE_DOMAIN ` +
     "to point at another Anona Compute host."
   );
 }

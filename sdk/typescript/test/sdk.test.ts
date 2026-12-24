@@ -74,14 +74,19 @@ describe("config", () => {
     expect(cfg.apiUrl).toBe(DEFAULT_API_URL);
   });
 
-  it("maps ANONA_API_KEY and lets E2B_* win", () => {
+  it("maps ANONA_API_KEY and lets it win over E2B_*", () => {
     process.env.ANONA_API_KEY = "e2b_" + "ab".repeat(20);
     expect(new ConnectionConfig(Sandbox.connectionDefaults()).apiKey).toBe("e2b_" + "ab".repeat(20));
     process.env.E2B_API_KEY = "e2b_" + "cd".repeat(20);
+    process.env.ANONA_DOMAIN = "anona.test";
     process.env.E2B_DOMAIN = "example.test";
     const cfg = new ConnectionConfig(Sandbox.connectionDefaults());
-    expect(cfg.apiKey).toBe("e2b_" + "cd".repeat(20));
-    expect(cfg.domain).toBe("example.test");
+    expect(cfg.apiKey).toBe("e2b_" + "ab".repeat(20)); // since 0.6.0
+    expect(cfg.domain).toBe("anona.test");
+    delete process.env.ANONA_API_KEY;
+    delete process.env.ANONA_DOMAIN;
+    const e2b = new ConnectionConfig(Sandbox.connectionDefaults());
+    expect([e2b.apiKey, e2b.domain]).toEqual(["e2b_" + "cd".repeat(20), "example.test"]);
   });
 
   it("never sends an ANONA_API_KEY that is not a compute key (an Anona Memory key)", () => {
@@ -106,7 +111,7 @@ describe("config", () => {
     expect([env.E2B_API_KEY, env.E2B_DOMAIN]).toEqual(["ac_x", "cli.test"]);
   });
 
-  it("lets E2B_* and ANONA_* win over ANONA_COMPUTE_*", () => {
+  it("lets ANONA_COMPUTE_* win over ANONA_* and E2B_*", () => {
     process.env.ANONA_COMPUTE_API_KEY = "ac_" + "11".repeat(20);
     process.env.ANONA_COMPUTE_DOMAIN = "cli.test";
     process.env.ANONA_COMPUTE_API_URL = "https://api.cli.test";
@@ -114,16 +119,16 @@ describe("config", () => {
     process.env.ANONA_DOMAIN = "anona.test";
     process.env.ANONA_API_URL = "https://api.anona.test";
     let d = Sandbox.connectionDefaults();
-    expect([d?.apiKey, d?.domain, d?.apiUrl]).toEqual(["ac_" + "22".repeat(20), "anona.test", "https://api.anona.test"]);
+    expect([d?.apiKey, d?.domain, d?.apiUrl]).toEqual(["ac_" + "11".repeat(20), "cli.test", "https://api.cli.test"]);
     process.env.E2B_API_KEY = "ac_" + "33".repeat(20);
     process.env.E2B_DOMAIN = "e2b.test";
     const cfg = new ConnectionConfig(Sandbox.connectionDefaults());
-    expect([cfg.apiKey, cfg.domain]).toEqual(["ac_" + "33".repeat(20), "e2b.test"]);
+    expect([cfg.apiKey, cfg.domain]).toEqual(["ac_" + "11".repeat(20), "cli.test"]);
     // E2B_DOMAIN names the public host: another host would make applyEnv refuse
     // to copy the Anona key (credential-guard.test.ts).
     const env: Record<string, string | undefined> = { ANONA_COMPUTE_API_KEY: "c", ANONA_API_KEY: "ac_y", E2B_DOMAIN: "compute.anonalabs.com", ANONA_COMPUTE_DOMAIN: "c.test" };
     applyEnv(env);
-    expect([env.E2B_API_KEY, env.E2B_DOMAIN]).toEqual(["ac_y", "compute.anonalabs.com"]);
+    expect([env.E2B_API_KEY, env.E2B_DOMAIN]).toEqual(["c", "c.test"]);
     process.env.ANONA_API_KEY = "anona_mem_" + "ab".repeat(20);
     delete process.env.E2B_API_KEY;
     d = Sandbox.connectionDefaults();

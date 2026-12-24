@@ -142,7 +142,7 @@ describe("refused: nothing is sent", () => {
     process.env.E2B_DOMAIN = "e2b.invalid";
     expect(() => Sandbox.connectionDefaults()).toThrow(
       "anona-compute: E2B_DOMAIN points at api.e2b.invalid, which may be another provider's host; " +
-        "refusing to send ANONA_API_KEY there. Set E2B_API_KEY for that host, unset E2B_DOMAIN, " +
+        "refusing to send ANONA_API_KEY there. Use E2B_API_KEY (and unset ANONA_API_KEY) for that host, unset E2B_DOMAIN, " +
         "or use ANONA_COMPUTE_DOMAIN to point at another Anona Compute host.",
     );
   });
@@ -167,7 +167,6 @@ describe("refused: nothing is sent", () => {
 describe("allowed: the request goes out", () => {
   it("E2B_API_KEY goes to the E2B host", async () => {
     process.env.E2B_API_KEY = KEY;
-    process.env.ANONA_API_KEY = OTHER_KEY;
     process.env.E2B_API_URL = rec.url;
     expect(await attempt(create(false))).toBeUndefined();
     expect(rec.keyMatched.length).toBeGreaterThan(0);
@@ -176,11 +175,22 @@ describe("allowed: the request goes out", () => {
 
   it("E2B_API_KEY with E2B_DOMAIN is not refused", async () => {
     process.env.E2B_API_KEY = KEY;
-    process.env.ANONA_API_KEY = OTHER_KEY;
     process.env.E2B_DOMAIN = "e2b.invalid";
     expect(await attempt(create(true))).toBeUndefined();
     expect(rec.connects.length).toBeGreaterThan(0);
     expect(new Set(rec.connects)).toEqual(new Set(["api.e2b.invalid:443"]));
+  });
+
+  // Since 0.6.0 ANONA_API_KEY beats E2B_API_KEY, so a setup that kept both for two
+  // providers now resolves to the Anona key - and is refused, not sent.
+  it("an Anona key beside E2B_API_KEY is used, and refused for an E2B_API_URL host", async () => {
+    process.env.E2B_API_KEY = OTHER_KEY;
+    process.env.ANONA_API_KEY = KEY;
+    process.env.E2B_API_URL = rec.url;
+    const err = await attempt(create(false));
+    expect(err).toBeInstanceOf(AnonaCredentialError);
+    expect(String(err)).toMatch(/E2B_API_URL .*ANONA_API_KEY/);
+    expect(rec.keyMatched.some(Boolean)).toBe(false);
   });
 
   for (const hostVar of HOST_VARS) {

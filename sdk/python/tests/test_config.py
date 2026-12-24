@@ -35,8 +35,18 @@ def test_anona_api_key_that_is_not_a_compute_key_is_never_sent(monkeypatch):
 
 
 @pytest.mark.filterwarnings("ignore::anona_compute.AnonaConfigWarning")  # conflicts on purpose
-def test_e2b_variables_win(monkeypatch):
+def test_anona_variables_win_over_e2b(monkeypatch):
+    # Since 0.6.0, the same order as the anona-compute CLI.
     monkeypatch.setenv("ANONA_API_KEY", "e2b_" + "ab" * 20)
+    monkeypatch.setenv("E2B_API_KEY", "e2b_" + "cd" * 20)
+    monkeypatch.setenv("ANONA_DOMAIN", "anona.test")
+    monkeypatch.setenv("E2B_DOMAIN", "example.test")
+    cfg = ConnectionConfig(**anona_compute.Sandbox._resolve_api_params())
+    assert cfg.api_key == "e2b_" + "ab" * 20
+    assert cfg.domain == "anona.test"
+
+
+def test_e2b_variables_count_when_no_anona_one_is_set(monkeypatch):
     monkeypatch.setenv("E2B_API_KEY", "e2b_" + "cd" * 20)
     monkeypatch.setenv("E2B_DOMAIN", "example.test")
     cfg = ConnectionConfig(**anona_compute.Sandbox._resolve_api_params())
@@ -82,8 +92,8 @@ def test_cli_names_are_read_when_nothing_else_is_set(monkeypatch):
 
 
 @pytest.mark.filterwarnings("ignore::anona_compute.AnonaConfigWarning")  # conflicts on purpose
-def test_cli_names_lose_to_e2b_and_anona_names(monkeypatch):
-    # Lowest priority, so anyone who already sets E2B_* or ANONA_* sees no change.
+def test_cli_names_come_first(monkeypatch):
+    # Since 0.6.0: ANONA_COMPUTE_*, then ANONA_*, then E2B_*, as in the CLI.
     monkeypatch.setenv("ANONA_COMPUTE_API_KEY", "ac_" + "11" * 20)
     monkeypatch.setenv("ANONA_COMPUTE_DOMAIN", "cli.test")
     monkeypatch.setenv("ANONA_COMPUTE_API_URL", "https://api.cli.test")
@@ -91,15 +101,15 @@ def test_cli_names_lose_to_e2b_and_anona_names(monkeypatch):
     monkeypatch.setenv("ANONA_DOMAIN", "anona.test")
     monkeypatch.setenv("ANONA_API_URL", "https://api.anona.test")
     params = anona_compute.Sandbox._resolve_api_params()
-    assert (params["api_key"], params["domain"], params["api_url"]) == ("ac_" + "22" * 20, "anona.test", "https://api.anona.test")
+    assert (params["api_key"], params["domain"], params["api_url"]) == ("ac_" + "11" * 20, "cli.test", "https://api.cli.test")
     monkeypatch.setenv("E2B_API_KEY", "ac_" + "33" * 20)
     monkeypatch.setenv("E2B_DOMAIN", "e2b.test")
     cfg = ConnectionConfig(**anona_compute.Sandbox._resolve_api_params())
-    assert (cfg.api_key, cfg.domain) == ("ac_" + "33" * 20, "e2b.test")
+    assert (cfg.api_key, cfg.domain) == ("ac_" + "11" * 20, "cli.test")
     env = {"ANONA_COMPUTE_API_KEY": "c", "ANONA_API_KEY": "ac_" + "22" * 20, "ANONA_COMPUTE_DOMAIN": "c.test", "E2B_DOMAIN": "e.test"}
     apply_env(env)
-    assert env["E2B_API_KEY"] == "ac_" + "22" * 20
-    assert env["E2B_DOMAIN"] == "e.test"
+    assert env["E2B_API_KEY"] == "c"
+    assert env["E2B_DOMAIN"] == "c.test"
 
 
 def test_a_memory_key_in_anona_api_key_falls_through_to_the_cli_name(monkeypatch):
@@ -140,7 +150,9 @@ def test_connection_defaults_key_rules(monkeypatch):
     assert "api_key" not in anona_compute.Sandbox.connection_defaults()
     monkeypatch.setenv("ANONA_API_KEY", key)
     monkeypatch.setenv("E2B_API_KEY", "e2b_" + "ef" * 20)
-    assert "api_key" not in anona_compute.Sandbox.connection_defaults()
+    assert anona_compute.Sandbox.connection_defaults().get("api_key") == key  # since 0.6.0
+    monkeypatch.setenv("ANONA_API_KEY", "mem_" + "cd" * 20)
+    assert anona_compute.Sandbox.connection_defaults().get("api_key") == "e2b_" + "ef" * 20
 
 
 def test_connection_defaults_applies_the_credential_guard(monkeypatch):

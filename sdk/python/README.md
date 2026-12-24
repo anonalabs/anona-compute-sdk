@@ -54,20 +54,21 @@ The other class forms are `revoke_sandbox_preview_links`, `get_sandbox_access`,
 `make_sandbox_port_public` and `make_sandbox_port_private`.
 
 Environment mapping: `ANONA_API_KEY` → `E2B_API_KEY`, `ANONA_DOMAIN` → `E2B_DOMAIN`
-(default `compute.anonalabs.com`), `ANONA_API_URL` → `E2B_API_URL` (deprecated by E2B, fallback only).
-`E2B_*` values always win.
-The `anona-compute` CLI's names (`ANONA_COMPUTE_API_KEY`, `ANONA_COMPUTE_DOMAIN`,
-`ANONA_COMPUTE_API_URL`) are read too, at the lowest priority, so one shell setup serves both.
+(default `compute.anonalabs.com`), `ANONA_API_URL` → `E2B_API_URL`, and the same for the
+`anona-compute` CLI's names (`ANONA_COMPUTE_API_KEY`, `ANONA_COMPUTE_DOMAIN`, `ANONA_COMPUTE_API_URL`).
+Since 0.6.0 each setting is read in the same order as the CLI: an argument, then `ANONA_COMPUTE_*`,
+then `ANONA_*`, then `E2B_*`. (Up to 0.5.x, `E2B_*` came first.) `ANONA_API_KEY` counts only when it holds
+an `ac_` or `e2b_` key, so an Anona Memory key there is skipped.
 When two variables for one setting hold different values, the SDK emits an `AnonaConfigWarning` once,
-naming the variable it uses and the one 0.6.0 will use: from 0.6.0 the order flips to
-`ANONA_COMPUTE_*`, then `ANONA_*`, then `E2B_*`. Set only one of them.
+naming the variable it uses. Set only one of them. To keep the old order, unset the `ANONA_*` names
+or pass the key and domain in code.
 A `domain=` argument also decides the API URL (`https://api.<domain>`), ahead of any API URL variable;
 an explicit API URL argument still wins over it.
 An Anona key (`ANONA_API_KEY` or `ANONA_COMPUTE_API_KEY`) is never sent to a host that only
 `E2B_DOMAIN`, `E2B_API_URL`, `E2B_SANDBOX_URL` or `E2B_DEBUG` chose, unless that host is `compute.anonalabs.com`:
-the request raises `AnonaCredentialError` before anything is sent. Use `E2B_API_KEY` for another
+the request raises `AnonaCredentialError` before anything is sent. Use `E2B_API_KEY`, with no Anona key variable set, for another
 provider's host, or `ANONA_COMPUTE_DOMAIN` (or a `domain=` argument) for another Anona Compute host.
-`configure()` checks this too, then copies the key into `E2B_API_KEY` for the stock E2B SDK, as it always has.
+`configure()` checks this too, then copies the key into `E2B_API_KEY` for the stock E2B SDK (since 0.6.0 replacing a different value there).
 That copy is not guarded: an `E2B_*` host variable set after the call is read by the stock SDK alone.
 
 `size` is `small` (1 vCPU, 2 GiB, 10 GiB disk), `medium` (2, 4 GiB, 20 GiB), `large` (4, 8 GiB, 40 GiB) or `xl` (8, 16 GiB, 80 GiB). Without it a sandbox runs at the smallest size its template allows.
