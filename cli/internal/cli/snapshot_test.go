@@ -46,7 +46,6 @@ func TestSnapshotCommands(t *testing.T) {
 	for _, args := range [][]string{
 		{"create", "--from-snapshot", snap, "-t", "base"},
 		{"create", "--from-snapshot", snap, "--size", "large"},
-		{"create", "--from-snapshot", snap, "--no-internet"},
 		{"snapshot", "create", id, "--filesystem"},
 		{"snapshot", "delete", snap},
 	} {

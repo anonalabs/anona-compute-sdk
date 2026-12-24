@@ -7,9 +7,10 @@ lists them). A template your team built has its own vCPU, memory and disk as
 its minimum. A built-in template's minimum is set for it instead: small for
 base, python, node and code-interpreter, medium for desktop, agent-desktop,
 android and android-headless.
-Without --size the sandbox runs at that minimum, on every plan: small for
-base, medium for desktop. The first sandbox
-at a size a template was not built at takes longer while that size is
+Without --size the sandbox starts at the size the server reports for the
+template on your plan (Starts at, in `anona-compute template info`); when
+your plan has no size the template fits, the create is refused. The first
+sandbox at a size a template was not built at takes longer while that size is
 prepared.
 
 A create is retried only when the server says it is safe (Should-Retry: true,
@@ -46,7 +47,7 @@ Flags:
   -e, --env stringArray            environment variable KEY=VALUE for the sandbox (repeatable)
       --env-file stringArray       read environment variables from a dotenv-style file: KEY=VALUE lines, # comments, optional export, quoted values (repeatable, later files win; --env wins over files)
       --fail-fast                  with --count, stop at the first failure
-      --from-snapshot string       start from a named snapshot (its ID or name) instead of a template: its memory, disk, size and network policy
+      --from-snapshot string       start from a named snapshot (its ID or name) instead of a template: its memory, disk and size, and its network policy unless a network flag (--no-internet, --allow-out, --vault-inject, --network-file) replaces it
   -h, --help                       help for create
       --idempotency-key string     send this idempotency key (1-255 of a-z, 0-9 and -) instead of a new one; after an outcome the command reported as unknown, rerun with the key it printed to get the same sandbox instead of a new one
       --idle-pause string          pause the sandbox after this long with nothing using it (e.g. 15m, 1h, 2d, up to 7d); "off" disables it, including any idle pause the platform gives by default. A duration also makes the timeout pause the sandbox instead of deleting it, as --auto-pause does

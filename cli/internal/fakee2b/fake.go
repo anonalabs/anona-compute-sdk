@@ -173,6 +173,8 @@ type Server struct {
 	Credit map[string]any
 	// CurrentPeriod is the month GET /v1/usage calls current (default 2026-10).
 	CurrentPeriod string
+	// UsageAsOf is GET /v1/usage's period.asOf (default 2026-10-20T10:30:00Z).
+	UsageAsOf string
 
 	mu        sync.Mutex
 	sandboxes map[string]*Sandbox
@@ -202,9 +204,13 @@ type Server struct {
 	Platform []string
 	// NoCatalog makes GET /v1/template-catalog 404, as an older gateway.
 	NoCatalog bool
-	// CatalogFields adds fields to a platform template's catalog entry, by
-	// name (cpuCount, memoryMB, diskSizeMB, minimumSize, sizes, defaultSize).
+	// CatalogFields adds fields to a catalog entry (cpuCount, memoryMB,
+	// diskSizeMB, minimumSize, sizes, defaultSize, startSize, ...): a
+	// platform template's by name, a custom template's by template ID.
 	CatalogFields map[string]map[string]any
+	// PlatformTemplateFields adds fields to a platform template's GET
+	// /templates/{id} answer, by name (for example "startSize").
+	PlatformTemplateFields map[string]map[string]any
 	// CatalogEngine, when set, is the catalog's engine state (the engine is
 	// asleep and the list is not verified against it).
 	CatalogEngine string
@@ -254,8 +260,13 @@ func (s *Server) catalogLocked() []map[string]any {
 		if names, ok := t["names"].([]string); ok && len(names) > 0 {
 			label, aliases = names[0], names
 		}
-		out = append(out, map[string]any{"templateID": t["templateID"], "label": label, "aliases": aliases, "public": false,
-			"cpuCount": t["cpuCount"], "memoryMB": t["memoryMB"]})
+		e := map[string]any{"templateID": t["templateID"], "label": label, "aliases": aliases, "public": false,
+			"cpuCount": t["cpuCount"], "memoryMB": t["memoryMB"]}
+		id, _ := t["templateID"].(string)
+		for k, v := range s.CatalogFields[id] {
+			e[k] = v
+		}
+		out = append(out, e)
 	}
 	return out
 }
@@ -382,9 +393,13 @@ func (s *Server) Handler() http.Handler {
 			}
 		}
 		if slices.Contains(s.Platform, ref) {
-			writeJSON(w, 200, map[string]any{"templateID": ref, "names": []string{ref}, "aliases": []string{ref}, "public": true,
+			out := map[string]any{"templateID": ref, "names": []string{ref}, "aliases": []string{ref}, "public": true,
 				"buildStatus": "ready", "cpuCount": 2, "memoryMB": 2048, "diskSizeMB": 1024, "envdVersion": "0.5.13",
-				"createdAt": "2026-10-29T06:19:37Z", "updatedAt": "2026-10-29T06:19:37Z", "builds": []any{}})
+				"createdAt": "2026-10-29T06:19:37Z", "updatedAt": "2026-10-29T06:19:37Z", "builds": []any{}}
+			for k, v := range s.PlatformTemplateFields[ref] {
+				out[k] = v
+			}
+			writeJSON(w, 200, out)
 			return
 		}
 		writeErr(w, r, 404, "template "+ref+" not found")

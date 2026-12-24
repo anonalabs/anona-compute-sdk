@@ -10,7 +10,7 @@ import (
 func TestUsageCommand(t *testing.T) {
 	e := newEnv(t)
 	r := e.must("usage")
-	for _, want := range []string{"Acme, plan Plan A, period 2026-10 (current, as of 2026-10-20 10:30 UTC)", "vcpu_hours", "48.250",
+	for _, want := range []string{"Acme, plan Plan A, period 2026-10 UTC (current, as of 2026-10-20 10:30 UTC)", "vcpu_hours", "48.250",
 		"Total   $1.3510 (rated $1.3440 + not yet rated $0.0070)", "Projected for the month $3.50", "Top sandboxes (1 of 1)", "sbx-0"} {
 		if !strings.Contains(r.stdout, want) {
 			t.Fatalf("usage output misses %q:\n%s", want, r.stdout)
@@ -29,7 +29,7 @@ func TestUsageCommand(t *testing.T) {
 	}
 	// Text mode is readable text, not a JSON dump.
 	b := e.must("usage", "--billing")
-	for _, want := range []string{"Acme, plan Pay as you go, invoices: manual", "Monthly credit  $5.00",
+	for _, want := range []string{"Acme, plan Pay as you go, invoices: manual", "2026-10-01 to 2026-11-01 UTC: spent", "SINCE (UTC)", "PERIOD (UTC)", "UPDATED (UTC)", "Monthly credit  $5.00",
 		"Spend cap       $50.00 (then pause)", "20 sandboxes at once; per sandbox 8 vCPU, 16384 MiB memory, 80 GiB disk",
 		"Rates:", "vcpu_hours", "$0.012000", "$0.0730", "Invoices:", "2026-09", "draft", "$7.50", "$5.00", "$2.50"} {
 		if !strings.Contains(b.stdout, want) {
@@ -50,6 +50,34 @@ func TestUsageCommand(t *testing.T) {
 	e.extra["ANONA_COMPUTE_API_KEY"] = "e2b_ffff"
 	if r := e.run("usage"); r.code != 3 {
 		t.Fatalf("wrong key: exit %d %s", r.code, r.stderr)
+	}
+}
+
+// In the first 3 UTC days of a month the text output holds the projection,
+// judged at the report's asOf; --json keeps the API's value.
+func TestUsageProjectionHold(t *testing.T) {
+	e := newEnv(t)
+	const held = "Projected for the month  available after the first 3 days of the month\n"
+	const shown = "Projected for the month $3.50\n"
+	for asOf, want := range map[string]string{
+		"2027-01-01T00:30:00Z": held,
+		"2027-01-03T23:59:59Z": held,
+		"2027-01-04T00:00:00Z": shown,
+		"2027-01-31T23:59:00Z": shown,
+		"2027-02-02T08:00:00Z": held,
+	} {
+		e.srv.Configure(func(s *fakee2b.Server) { s.CurrentPeriod, s.UsageAsOf = asOf[:7], asOf })
+		out := e.must("usage").stdout
+		if !strings.Contains(out, want) || strings.Count(out, "Projected for the month") != 1 {
+			t.Errorf("asOf %s: want %q in:\n%s", asOf, want, out)
+		}
+		if !strings.Contains(out, "period "+asOf[:7]+" UTC (current, as of ") {
+			t.Errorf("asOf %s: the period is not marked UTC:\n%s", asOf, out)
+		}
+		doc := jsonLines(t, e.must("usage", "--json").stdout)[0]
+		if got := doc["totals"].(map[string]any)["projected_usd"]; got != 3.5 {
+			t.Errorf("asOf %s: --json projected_usd = %v, want 3.5", asOf, got)
+		}
 	}
 }
 
@@ -226,7 +254,7 @@ func TestUsageTopPages(t *testing.T) {
 	if reqs := e.srv.Requests(); reqs[len(reqs)-1].Query.Get("sandboxId") != "sbx-1077" {
 		t.Fatalf("request %+v", reqs[len(reqs)-1])
 	}
-	if r := e.must("usage", "--sandbox", "sbx-nope"); !strings.Contains(r.stdout, "Sandbox sbx-nope has no usage in 2026-10.") {
+	if r := e.must("usage", "--sandbox", "sbx-nope"); !strings.Contains(r.stdout, "Sandbox sbx-nope has no usage in 2026-10 UTC.") {
 		t.Fatalf("unknown sandbox:\n%s", r.stdout)
 	}
 	if r := e.run("usage", "--sandbox", "x", "--top", "3"); r.code != 2 {

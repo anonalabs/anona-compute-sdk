@@ -66,7 +66,7 @@ func (a *app) printBilling(b *api.Billing) {
 			l.MaxConcurrentSandboxes, l.MaxVCPUPerSandbox, l.MaxMemMiBPerSandbox, disk)
 	}
 	if st := b.State; st != nil {
-		fmt.Fprintf(a.stdout, "This period     %s to %s: spent $%.4f (%s)\n", st.PeriodStart.UTC().Format(time.DateOnly),
+		fmt.Fprintf(a.stdout, "This period     %s to %s UTC: spent $%.4f (%s)\n", st.PeriodStart.UTC().Format(time.DateOnly),
 			st.PeriodEnd.UTC().Format(time.DateOnly), st.SpendUSD, st.State)
 	}
 
@@ -75,7 +75,7 @@ func (a *app) printBilling(b *api.Billing) {
 		fmt.Fprintln(a.stdout, "  none")
 	} else {
 		tw := tabwriter.NewWriter(a.stdout, 0, 0, 2, ' ', 0)
-		fmt.Fprintln(tw, "  METER\tTIER\tUNIT\tUNIT PRICE\tPER MONTH\tSINCE")
+		fmt.Fprintln(tw, "  METER\tTIER\tUNIT\tUNIT PRICE\tPER MONTH\tSINCE (UTC)")
 		for _, r := range b.Rates {
 			monthly := "-"
 			if r.MonthlyUSD != nil {
@@ -93,7 +93,7 @@ func (a *app) printBilling(b *api.Billing) {
 		return
 	}
 	tw := tabwriter.NewWriter(a.stdout, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(tw, "  PERIOD\tSTATUS\tSUBTOTAL\tCREDIT\tTOTAL\tUPDATED")
+	fmt.Fprintln(tw, "  PERIOD (UTC)\tSTATUS\tSUBTOTAL\tCREDIT\tTOTAL\tUPDATED (UTC)")
 	for _, inv := range b.Invoices {
 		total := cents(inv.TotalCents)
 		if inv.CappedTotalCents != inv.TotalCents && inv.CappedTotalCents != 0 {
@@ -173,7 +173,9 @@ func newUsageCmd(a *app) *cobra.Command {
 		Short: "Show usage and cost for a billing period",
 		Long: `Show the organization's usage and cost for a billing period (GET /v1/usage):
 meters, totals with the part not yet rated, a projection for the current month, and the
-most expensive sandboxes.
+most expensive sandboxes. Periods are calendar months in UTC. The projection is shown only
+after the first 3 days of the month, when there is enough of the month to go on; --json
+always carries the raw figure.
 
 A month on a paid plan is shown against the vCPU-hours and egress it includes each month.
 On Free what is included is once per person, in total, not a month's: the month's use is
@@ -238,7 +240,7 @@ or keys with billing:read. --json prints the API's whole document, with snake_ca
 			if u.Period.Current {
 				status = "current, as of " + u.Period.AsOf.UTC().Format("2006-01-02 15:04 UTC")
 			}
-			fmt.Fprintf(a.stdout, "%s, plan %s, period %s (%s)\n\n", name, u.Tenant.PlanName, u.Period.Key, status)
+			fmt.Fprintf(a.stdout, "%s, plan %s, period %s UTC (%s)\n\n", name, u.Tenant.PlanName, u.Period.Key, status)
 			tw := tabwriter.NewWriter(a.stdout, 0, 0, 2, ' ', tabwriter.AlignRight)
 			fmt.Fprintln(tw, "METER\tQUANTITY\tUNIT\tUNIT PRICE\tAMOUNT\t")
 			for _, m := range u.Meters {
@@ -260,8 +262,12 @@ or keys with billing:read. --json prints the API's whole document, with snake_ca
 				fmt.Fprintf(a.stdout, "Credit  $%.4f\n", t.CreditUSD)
 			}
 			fmt.Fprintf(a.stdout, "Due     $%.4f\n", t.DueUSD)
-			if t.ProjectedUSD != nil {
+			switch {
+			case t.ProjectedUSD == nil:
+			case projectionShown(u.Period.AsOf):
 				fmt.Fprintf(a.stdout, "Projected for the month $%.2f\n", *t.ProjectedUSD)
+			default:
+				fmt.Fprintf(a.stdout, "Projected for the month  available after the first %d days of the month\n", projectionHoldDays)
 			}
 			if fc := u.FreeCredit; fc != nil && u.Period.Current {
 				fmt.Fprintf(a.stdout, "\nFree credit, once per person:\n  %s\n", freeCreditText(fc))
@@ -343,7 +349,7 @@ or keys with billing:read. --json prints the API's whole document, with snake_ca
 			}
 			switch {
 			case sandbox != "" && len(rows)+len(builds)+len(snaps) == 0:
-				fmt.Fprintf(a.stdout, "\nSandbox %s has no usage in %s.\n", sandbox, u.Period.Key)
+				fmt.Fprintf(a.stdout, "\nSandbox %s has no usage in %s UTC.\n", sandbox, u.Period.Key)
 				return nil
 			case sandbox != "" && len(rows) == 0 && len(snaps) > 0:
 				fmt.Fprintf(a.stdout, "\nSnapshot %s:\n", sandbox)

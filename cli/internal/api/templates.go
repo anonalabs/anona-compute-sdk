@@ -43,6 +43,37 @@ type Template struct {
 	LastBuildID     string `json:"lastBuildID,omitempty"`
 	LastBuildStatus string `json:"lastBuildStatus,omitempty"`
 	LastBuildError  string `json:"lastBuildError,omitempty"`
+	// PlanSize: not the template's own CPUCount/MemoryMB/DiskSizeMB, which
+	// are its build minimums.
+	PlanSize
+}
+
+// PlanSize is what the gateway says a no-size create of the template does
+// on the caller's plan, embedded in every type that may carry it (Template,
+// CatalogEntry) so the JSON names are written once. The gateway sends it on
+// GET /templates/{id}, GET /templates, GET /v2/templates and every
+// /v1/template-catalog entry. At most one field is set:
+//   - StartSize, the size the sandbox starts at, when that create succeeds;
+//   - RequiredSize, the smallest size the template needs, when the plan has
+//     no such size and that create is refused.
+//
+// Both are nil from an older gateway and for a custom template with no ready
+// build; then nothing is known about the size a sandbox gets.
+type PlanSize struct {
+	StartSize    *StartSize `json:"startSize,omitempty"`
+	RequiredSize *StartSize `json:"requiredSize,omitempty"`
+}
+
+// StartSize is a sandbox size, memory and disk in MiB, as PlanSize carries
+// it. Name (small, medium, large or xl) is omitted when the size is the
+// template's own; the figures are always set. This struct and the tags on
+// PlanSize are the only places that decode these fields, so a rename of a
+// field or its keys is a change here alone.
+type StartSize struct {
+	Name       string `json:"name,omitempty"`
+	CPUCount   int    `json:"cpuCount"`
+	MemoryMB   int    `json:"memoryMB"`
+	DiskSizeMB int    `json:"diskSizeMB"`
 }
 
 // TemplateUsage is GET /v1/templates/usage: the team's templates and template
@@ -182,6 +213,7 @@ type CatalogEntry struct {
 	MinimumSize string       `json:"minimumSize,omitempty"`
 	Sizes       []SizeOption `json:"sizes,omitempty"`
 	DefaultSize string       `json:"defaultSize,omitempty"`
+	PlanSize
 }
 
 // SizeOption is one sandbox size a template may be created at.
