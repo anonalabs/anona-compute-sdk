@@ -288,6 +288,18 @@ func TestCredentialRefusal(t *testing.T) {
 		{"E2B key, ANONA_DOMAIN, same E2B_DOMAIN", none, Flags{}, map[string]string{"E2B_API_KEY": "e2b_cc", "ANONA_DOMAIN": "anona.example", "E2B_DOMAIN": "ANONA.example."}, ""},
 		{"E2B key, ANONA_DOMAIN, blank E2B_DOMAIN", none, Flags{}, map[string]string{"E2B_API_KEY": "e2b_cc", "ANONA_DOMAIN": "anona.example", "E2B_DOMAIN": "   "}, ""},
 		{"E2B key, ANONA_DOMAIN only", none, Flags{}, map[string]string{"E2B_API_KEY": "e2b_cc", "ANONA_DOMAIN": "anona.example"}, ""},
+		// E2B_SANDBOX_URL marks E2B_API_KEY as that provider's key for API calls too.
+		{"E2B key, ANONA_DOMAIN, E2B_SANDBOX_URL", none, Flags{}, map[string]string{"E2B_API_KEY": "e2b_cc", "ANONA_DOMAIN": "anona.example", "E2B_SANDBOX_URL": "https://sbx.e2b.example"}, "E2B_SANDBOX_URL"},
+		{"E2B key, ANONA_DOMAIN=default, E2B_SANDBOX_URL", none, Flags{}, map[string]string{"E2B_API_KEY": "e2b_cc", "ANONA_DOMAIN": DefaultDomain, "E2B_SANDBOX_URL": "http://localhost:49983"}, "E2B_SANDBOX_URL"},
+		{"E2B key, ANONA_COMPUTE_API_URL, E2B_SANDBOX_URL", none, Flags{}, map[string]string{"E2B_API_KEY": "e2b_cc", "ANONA_COMPUTE_API_URL": "https://api.compute.anonalabs.com", "E2B_SANDBOX_URL": "https://sbx.e2b.example"}, "E2B_SANDBOX_URL"},
+		{"E2B key, ANONA_DOMAIN, E2B_DOMAIN, E2B_SANDBOX_URL", none, Flags{}, map[string]string{"E2B_API_KEY": "e2b_cc", "ANONA_DOMAIN": "anona.example", "E2B_DOMAIN": "e2b.example", "E2B_SANDBOX_URL": "https://sbx.e2b.example"}, "E2B_DOMAIN"},
+		{"E2B key, ANONA_API_URL, E2B_API_URL, E2B_SANDBOX_URL", none, Flags{}, map[string]string{"E2B_API_KEY": "e2b_cc", "ANONA_API_URL": "https://api.anona.example", "E2B_API_URL": "https://api.e2b.example", "E2B_SANDBOX_URL": "https://sbx.e2b.example"}, "E2B_API_URL"},
+		{"E2B key, ANONA_DOMAIN, E2B_SANDBOX_URL=default", none, Flags{}, map[string]string{"E2B_API_KEY": "e2b_cc", "ANONA_DOMAIN": "anona.example", "E2B_SANDBOX_URL": "https://compute.anonalabs.com/"}, ""},
+		{"E2B key, E2B_SANDBOX_URL only", none, Flags{}, map[string]string{"E2B_API_KEY": "e2b_cc", "E2B_SANDBOX_URL": "https://sbx.e2b.example"}, ""},
+		// An Anona key goes to the Anona API host; only its sandbox calls are refused (TestSandboxRefusal).
+		{"ANONA_COMPUTE_API_KEY, ANONA_DOMAIN, E2B_SANDBOX_URL", none, Flags{}, map[string]string{"ANONA_COMPUTE_API_KEY": "ac_bb", "ANONA_DOMAIN": "anona.example", "E2B_SANDBOX_URL": "https://sbx.e2b.example"}, ""},
+		{"ANONA_API_KEY, E2B_SANDBOX_URL", none, Flags{}, map[string]string{"ANONA_API_KEY": "ac_bb", "E2B_SANDBOX_URL": "https://sbx.e2b.example"}, ""},
+		{"E2B key and ANONA_COMPUTE_API_KEY, ANONA_DOMAIN, E2B_SANDBOX_URL", none, Flags{}, map[string]string{"E2B_API_KEY": "e2b_cc", "ANONA_COMPUTE_API_KEY": "ac_bb", "ANONA_DOMAIN": "anona.example", "E2B_SANDBOX_URL": "https://sbx.e2b.example"}, ""},
 		// E2B_API_URL outranks ANONA_DOMAIN, so the E2B key goes to its own host.
 		{"E2B key, ANONA_DOMAIN, E2B_API_URL", none, Flags{}, map[string]string{"E2B_API_KEY": "e2b_cc", "ANONA_DOMAIN": "anona.example", "E2B_API_URL": "https://api.e2b.example"}, ""},
 		{"E2B key, ANONA_DOMAIN, E2B_DOMAIN, --api-url", none, Flags{APIURL: "https://api.anona.example"}, map[string]string{"E2B_API_KEY": "e2b_cc", "ANONA_DOMAIN": "anona.example", "E2B_DOMAIN": "e2b.example"}, ""},

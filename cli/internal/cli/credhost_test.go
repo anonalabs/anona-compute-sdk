@@ -470,6 +470,21 @@ func TestSandboxURLNotUsedWithAnonaCredential(t *testing.T) {
 			// envd goes to the .invalid host.
 			e.extra[c.apiVar] = e.url
 			e.extra["E2B_SANDBOX_URL"] = "https://sbx.leak.invalid"
+			if c.vars["E2B_API_KEY"] != "" && strings.HasPrefix(c.apiVar, "ANONA_") {
+				// E2B_SANDBOX_URL marks E2B_API_KEY as that provider's key, so
+				// API calls refuse it too: create sends nothing to the Anona API.
+				r := e.run("create", "--json")
+				if r.code != 3 || !strings.Contains(r.stderr, "E2B_SANDBOX_URL points at https://sbx.leak.invalid,") || !strings.Contains(r.stderr, c.refused) {
+					t.Fatalf("create: exit %d\n%s", r.code, r.stderr)
+				}
+				if strings.Contains(r.stdout, "sandbox_id") {
+					t.Fatalf("create made a sandbox: %s", r.stdout)
+				}
+				if h := fh.take(); len(h) != 0 {
+					t.Fatalf("requests were sent: %v", h)
+				}
+				return
+			}
 			var created map[string]any
 			if err := json.Unmarshal([]byte(e.must("create", "--json").stdout), &created); err != nil {
 				t.Fatal(err)
