@@ -156,8 +156,13 @@ func (a *app) loginHostCheck(withKey bool) error {
 	if v == "" {
 		return nil
 	}
+	// The setting that ranks above v: ANONA_COMPUTE_DOMAIN does not outrank an API URL variable.
+	above := "ANONA_COMPUTE_DOMAIN"
+	if v == "E2B_API_URL" {
+		above = "ANONA_COMPUTE_API_URL"
+	}
 	return &exitError{code: ExitAuth, err: fmt.Errorf("%s points at %s, which may be another provider's host; refusing to log in there. "+
-		"Unset %s, or use ANONA_COMPUTE_DOMAIN or %s to point anona-compute at another Anona Compute host", v, host, v, flag)}
+		"Unset %s, or set %s (or pass %s) to point anona-compute at another Anona Compute host", v, host, v, above, flag)}
 }
 
 func (a *app) loginWithKey(verify bool) error {

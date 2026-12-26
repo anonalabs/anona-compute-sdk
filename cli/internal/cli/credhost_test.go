@@ -449,22 +449,26 @@ func TestLoginRefusesE2BHost(t *testing.T) {
 
 // envd calls (exec, files, the MCP tools) carry the sandbox's access token,
 // the command and the file contents: with an Anona credential they are not
-// sent to a host only E2B_SANDBOX_URL chose. E2B_API_KEY is allowed.
+// sent to a host only E2B_SANDBOX_URL chose. E2B_API_KEY is allowed when
+// the API host is E2B_* too; beside an ANONA_* API host it is the mirror
+// refusal (that key belongs to the E2B_SANDBOX_URL host, not the Anona one).
 func TestSandboxURLNotUsedWithAnonaCredential(t *testing.T) {
 	fh := newForeignHosts(t)
 	for _, c := range []struct {
 		name    string
 		vars    map[string]string
-		refused bool
+		apiVar  string
+		refused string // the credential named in the refusal, "" for allowed
 	}{
-		{"ANONA_COMPUTE_API_KEY", map[string]string{"ANONA_COMPUTE_API_KEY": testKey}, true},
-		{"E2B_API_KEY", map[string]string{"E2B_API_KEY": testKey}, false},
+		{"ANONA_COMPUTE_API_KEY", map[string]string{"ANONA_COMPUTE_API_KEY": testKey}, "ANONA_COMPUTE_API_URL", "ANONA_COMPUTE_API_KEY is in use"},
+		{"E2B_API_KEY, E2B_API_URL", map[string]string{"E2B_API_KEY": testKey}, "E2B_API_URL", ""},
+		{"E2B_API_KEY, ANONA_COMPUTE_API_URL", map[string]string{"E2B_API_KEY": testKey}, "ANONA_COMPUTE_API_URL", "E2B_API_KEY looks like that provider's key"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			e := credEnv(t, fh, "", "", c.vars)
 			// The API is the local fake (loopback bypasses the proxy); only
 			// envd goes to the .invalid host.
-			e.extra["ANONA_COMPUTE_API_URL"] = e.url
+			e.extra[c.apiVar] = e.url
 			e.extra["E2B_SANDBOX_URL"] = "https://sbx.leak.invalid"
 			var created map[string]any
 			if err := json.Unmarshal([]byte(e.must("create", "--json").stdout), &created); err != nil {
@@ -478,14 +482,14 @@ func TestSandboxURLNotUsedWithAnonaCredential(t *testing.T) {
 			for _, args := range [][]string{{"exec", id, "--", "echo", "secret-command"}, {"run", "--", "echo", "secret-command"}} {
 				r := e.run(args...)
 				h := fh.take()
-				if !c.refused {
+				if c.refused == "" {
 					if len(h) == 0 || !strings.Contains(h[0], "sbx.leak.invalid") || !strings.Contains(h[0], "access-token") {
 						t.Errorf("%v: requests %v, want envd at sbx.leak.invalid", args, h)
 					}
 					continue
 				}
 				// exec and run exit 125 for any CLI failure (ExitCLIFailed).
-				if r.code != 125 || !strings.Contains(r.stderr, "E2B_SANDBOX_URL points at https://sbx.leak.invalid,") || !strings.Contains(r.stderr, "ANONA_COMPUTE_API_KEY is in use") {
+				if r.code != 125 || !strings.Contains(r.stderr, "E2B_SANDBOX_URL points at https://sbx.leak.invalid,") || !strings.Contains(r.stderr, c.refused) {
 					t.Errorf("%v: exit %d\n%s", args, r.code, r.stderr)
 				}
 				if len(h) != 0 {

@@ -277,6 +277,22 @@ func TestCredentialRefusal(t *testing.T) {
 		// An ANONA_* host wins, so the E2B_* one below it moves nothing.
 		{"key, ANONA_DOMAIN and E2B_DOMAIN", key, Flags{}, map[string]string{"ANONA_DOMAIN": "anona.example", "E2B_DOMAIN": "e2b.example"}, ""},
 		{"key, no env", keyURL, Flags{}, nil, ""},
+
+		// The mirror: E2B_API_KEY is not sent to a host an ANONA_* variable
+		// chose while the user's E2B_* variable names another, non-Anona host.
+		{"E2B key, ANONA_DOMAIN, E2B_DOMAIN", none, Flags{}, map[string]string{"E2B_API_KEY": "e2b_cc", "ANONA_DOMAIN": "anona.example", "E2B_DOMAIN": "e2b.example"}, "E2B_DOMAIN"},
+		{"E2B key, ANONA_DOMAIN=default, E2B_DOMAIN", none, Flags{}, map[string]string{"E2B_API_KEY": "e2b_cc", "ANONA_DOMAIN": DefaultDomain, "E2B_DOMAIN": "e2b.example"}, "E2B_DOMAIN"},
+		{"E2B key, ANONA_API_URL, E2B_API_URL", none, Flags{}, map[string]string{"E2B_API_KEY": "e2b_cc", "ANONA_API_URL": "https://api.anona.example", "E2B_API_URL": "https://api.e2b.example"}, "E2B_API_URL"},
+		{"E2B key, ANONA_COMPUTE_API_URL, E2B_DOMAIN", key, Flags{}, map[string]string{"E2B_API_KEY": "e2b_cc", "ANONA_COMPUTE_API_URL": "https://api.compute.anonalabs.com", "E2B_DOMAIN": "e2b.example"}, "E2B_DOMAIN"},
+		{"E2B key, ANONA_DOMAIN, E2B_DOMAIN=default", none, Flags{}, map[string]string{"E2B_API_KEY": "e2b_cc", "ANONA_DOMAIN": "anona.example", "E2B_DOMAIN": DefaultDomain}, ""},
+		{"E2B key, ANONA_DOMAIN, same E2B_DOMAIN", none, Flags{}, map[string]string{"E2B_API_KEY": "e2b_cc", "ANONA_DOMAIN": "anona.example", "E2B_DOMAIN": "ANONA.example."}, ""},
+		{"E2B key, ANONA_DOMAIN, blank E2B_DOMAIN", none, Flags{}, map[string]string{"E2B_API_KEY": "e2b_cc", "ANONA_DOMAIN": "anona.example", "E2B_DOMAIN": "   "}, ""},
+		{"E2B key, ANONA_DOMAIN only", none, Flags{}, map[string]string{"E2B_API_KEY": "e2b_cc", "ANONA_DOMAIN": "anona.example"}, ""},
+		// E2B_API_URL outranks ANONA_DOMAIN, so the E2B key goes to its own host.
+		{"E2B key, ANONA_DOMAIN, E2B_API_URL", none, Flags{}, map[string]string{"E2B_API_KEY": "e2b_cc", "ANONA_DOMAIN": "anona.example", "E2B_API_URL": "https://api.e2b.example"}, ""},
+		{"E2B key, ANONA_DOMAIN, E2B_DOMAIN, --api-url", none, Flags{APIURL: "https://api.anona.example"}, map[string]string{"E2B_API_KEY": "e2b_cc", "ANONA_DOMAIN": "anona.example", "E2B_DOMAIN": "e2b.example"}, ""},
+		{"--api-key, ANONA_DOMAIN, E2B_DOMAIN", none, Flags{APIKey: "e2b_cc"}, map[string]string{"ANONA_DOMAIN": "anona.example", "E2B_DOMAIN": "e2b.example"}, ""},
+		{"blank ANONA key, E2B key, ANONA_DOMAIN, E2B_DOMAIN", none, Flags{}, map[string]string{"ANONA_COMPUTE_API_KEY": "  ", "E2B_API_KEY": "e2b_cc", "ANONA_DOMAIN": "anona.example", "E2B_DOMAIN": "e2b.example"}, "E2B_DOMAIN"},
 	}
 	for _, c := range cases {
 		s := Resolve(&File{Profiles: map[string]Profile{"default": c.p}}, c.fl, env(c.env))
@@ -291,10 +307,71 @@ func TestCredentialRefusal(t *testing.T) {
 			t.Errorf("%s: refusal shows the key", c.name)
 		}
 	}
+	// The mirror's message: names the variables, never the key, and its
+	// advice resolves it.
+	// ANONA_API_URL, not ANONA_DOMAIN: every API URL variable outranks every domain one.
+	mirror := map[string]string{"E2B_API_KEY": "e2b_cc", "ANONA_API_URL": "https://api.anona.example", "E2B_API_URL": "https://api.e2b.example"}
+	got := Resolve(&File{}, Flags{}, env(mirror)).CredentialRefusal()
+	want := "E2B_API_URL points at https://api.e2b.example, so E2B_API_KEY looks like that provider's key; refusing to send it to " +
+		"https://api.anona.example that ANONA_API_URL chose. To use Anona Compute, put your Anona Compute key in " +
+		"ANONA_COMPUTE_API_KEY (or pass --api-key), or unset E2B_API_URL. To use E2B_API_URL's host, unset ANONA_API_URL"
+	if got != want {
+		t.Errorf("mirror message:\n got %q\nwant %q", got, want)
+	}
+	for _, fix := range []map[string]string{
+		{"ANONA_COMPUTE_API_KEY": "ac_dd"},
+		{"E2B_API_URL": ""},
+		{"ANONA_API_URL": ""},
+	} {
+		e := map[string]string{}
+		for k, v := range mirror {
+			e[k] = v
+		}
+		for k, v := range fix {
+			e[k] = v
+		}
+		if got := Resolve(&File{}, Flags{}, env(e)).CredentialRefusal(); got != "" {
+			t.Errorf("advice %v does not resolve it: %s", fix, got)
+		}
+	}
+
+	// The stay-on-Anona advice names the setting that outranks the variable.
+	for v, fix := range map[string]map[string]string{
+		"E2B_DOMAIN":  {"ANONA_COMPUTE_DOMAIN": DefaultDomain},
+		"E2B_API_URL": {"ANONA_COMPUTE_API_URL": "https://api." + DefaultDomain},
+	} {
+		value := "e2b.example"
+		if v == "E2B_API_URL" {
+			value = "https://api.e2b.example"
+		}
+		e := map[string]string{"ANONA_API_KEY": "ac_bb", v: value}
+		got := Resolve(&File{}, Flags{}, env(e)).CredentialRefusal()
+		for name := range fix {
+			if !strings.Contains(got, "set "+name+" ") {
+				t.Errorf("%s: advice does not name %s: %q", v, name, got)
+			}
+		}
+		if v == "E2B_API_URL" && strings.Contains(got, "ANONA_COMPUTE_DOMAIN") {
+			t.Errorf("%s: advice offers ANONA_COMPUTE_DOMAIN, which does not outrank it: %q", v, got)
+		}
+		for k, val := range fix {
+			e[k] = val
+		}
+		if got := Resolve(&File{}, Flags{}, env(e)).CredentialRefusal(); got != "" {
+			t.Errorf("%s: advice does not resolve it: %s", v, got)
+		}
+	}
+	// Every Anona key variable is named: unsetting only the one in use would
+	// promote the next.
+	both := Resolve(&File{}, Flags{}, env(map[string]string{"ANONA_COMPUTE_API_KEY": "ac_bb", "ANONA_API_KEY": "ac_ee", "E2B_DOMAIN": "e2b.example"})).CredentialRefusal()
+	if !strings.Contains(both, "unset ANONA_COMPUTE_API_KEY and ANONA_API_KEY, or pass --api-key") {
+		t.Errorf("both keys: %q", both)
+	}
+
 	// The message names the credential.
 	for k, want := range map[string]string{"ANONA_API_KEY": "refusing to send your ANONA_API_KEY there", "ANONA_COMPUTE_API_KEY": "refusing to send your ANONA_COMPUTE_API_KEY there"} {
 		got := Resolve(&File{}, Flags{}, env(map[string]string{k: "ac_bb", "E2B_DOMAIN": "e2b.example"})).CredentialRefusal()
-		if !strings.Contains(got, want) || !strings.Contains(got, "unset "+k+")") {
+		if !strings.Contains(got, want) || !strings.Contains(got, "put its key in E2B_API_KEY and unset "+k+", or pass --api-key") {
 			t.Errorf("%s: %q", k, got)
 		}
 	}
@@ -322,6 +399,16 @@ func TestSandboxRefusal(t *testing.T) {
 		{"key, ANONA_COMPUTE_SANDBOX_URL", key, Flags{}, map[string]string{"ANONA_COMPUTE_SANDBOX_URL": "https://sbx.anona.example"}, true, ""},
 		{"key, both sandbox URLs", key, Flags{}, map[string]string{"ANONA_COMPUTE_SANDBOX_URL": "https://sbx.anona.example", "E2B_SANDBOX_URL": "https://sbx.e2b.example"}, true, ""},
 		{"E2B key, E2B_SANDBOX_URL", Profile{}, Flags{}, map[string]string{"E2B_API_KEY": "e2b_cc", "E2B_SANDBOX_URL": "https://sbx.e2b.example"}, true, ""},
+		// The mirror: E2B_API_KEY beside an ANONA_* API host and a non-Anona E2B_SANDBOX_URL.
+		{"E2B key, ANONA_DOMAIN, E2B_SANDBOX_URL", Profile{}, Flags{}, map[string]string{"E2B_API_KEY": "e2b_cc", "ANONA_DOMAIN": "anona.example", "E2B_SANDBOX_URL": "https://sbx.e2b.example"}, true, "E2B_SANDBOX_URL"},
+		{"E2B key, ANONA_DOMAIN, E2B_SANDBOX_URL=default", Profile{}, Flags{}, map[string]string{"E2B_API_KEY": "e2b_cc", "ANONA_DOMAIN": "anona.example", "E2B_SANDBOX_URL": "https://compute.anonalabs.com/"}, true, ""},
+		// An ANONA_* variable that names the default host still chose it.
+		{"E2B key, ANONA_DOMAIN=default, E2B_SANDBOX_URL", Profile{}, Flags{}, map[string]string{"E2B_API_KEY": "e2b_cc", "ANONA_DOMAIN": "compute.anonalabs.com", "E2B_SANDBOX_URL": "http://localhost:49983"}, true, "E2B_SANDBOX_URL"},
+		{"E2B key, ANONA_COMPUTE_API_URL=default, E2B_SANDBOX_URL", Profile{}, Flags{}, map[string]string{"E2B_API_KEY": "e2b_cc", "ANONA_COMPUTE_API_URL": "https://api.compute.anonalabs.com", "E2B_SANDBOX_URL": "http://localhost:49983"}, true, "E2B_SANDBOX_URL"},
+		// E2B_API_URL outranks ANONA_DOMAIN, so no ANONA_* variable chose the host.
+		{"E2B key, ANONA_DOMAIN, E2B_API_URL, E2B_SANDBOX_URL", Profile{}, Flags{}, map[string]string{"E2B_API_KEY": "e2b_cc", "ANONA_DOMAIN": "compute.anonalabs.com", "E2B_API_URL": "https://api.e2b.example", "E2B_SANDBOX_URL": "https://sbx.e2b.example"}, true, ""},
+		// Migrators: E2B_* names only, pointed at us.
+		{"E2B key, E2B_DOMAIN=default, E2B_SANDBOX_URL=default", Profile{}, Flags{}, map[string]string{"E2B_API_KEY": "e2b_cc", "E2B_DOMAIN": "compute.anonalabs.com", "E2B_SANDBOX_URL": "https://compute.anonalabs.com"}, true, ""},
 		{"--api-key, E2B_SANDBOX_URL", Profile{}, Flags{APIKey: "ac_cc"}, map[string]string{"E2B_SANDBOX_URL": "https://sbx.e2b.example"}, true, ""},
 		{"key, E2B_DOMAIN=default, no API domain", key, Flags{}, map[string]string{"E2B_DOMAIN": DefaultDomain}, false, ""},
 	}

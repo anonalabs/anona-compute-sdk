@@ -122,8 +122,8 @@ class Runners:
 
     @property
     def _config(self) -> ConnectionConfig:
-        # Resolved like anona_compute.Sandbox: the arguments, then E2B_*, then
-        # ANONA_*, then ANONA_COMPUTE_*. Nothing is written to os.environ, so a
+        # Resolved like anona_compute.Sandbox: the arguments, then ANONA_COMPUTE_*,
+        # then ANONA_*, then E2B_* (since 0.6.0). Nothing is written to os.environ, so a
         # stock e2b call later in the process is never handed the Anona key.
         # anona_defaults also refuses an Anona key a host only E2B_* chose, and
         # warns about conflicting variables other than those the arguments decide.
