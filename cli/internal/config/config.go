@@ -460,11 +460,14 @@ func stayOnAnona(v string, session bool) string {
 // Anona Compute host). --api-key and --api-url are always allowed.
 //
 // The mirror: it also refuses E2B_API_KEY when an ANONA_* variable chose the
-// host and the user's E2B_DOMAIN or E2B_API_URL points at a different host
-// that is not Anona Compute's (E2BKeyVar). E2B_API_KEY with an ANONA_* host
-// and no such variable is a normal setup and allowed.
+// host and the user's E2B_DOMAIN, E2B_API_URL or E2B_SANDBOX_URL points at a
+// different host that is not Anona Compute's (E2BKeyVar). E2B_SANDBOX_URL
+// counts here too, not only in SandboxRefusal: it says the key belongs to
+// that provider, so API calls such as list must not carry it to the Anona
+// host either. E2B_API_KEY with an ANONA_* host and no such variable is a
+// normal setup and allowed.
 func (s Settings) CredentialRefusal() string {
-	if s.E2BKeyVar == "E2B_DOMAIN" || s.E2BKeyVar == "E2B_API_URL" {
+	if s.E2BKeyVar != "" {
 		return s.e2bKeyRefusal()
 	}
 	cred := s.anonaCredential()

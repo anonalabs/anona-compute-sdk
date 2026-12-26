@@ -29,16 +29,14 @@ type doctorCheck struct {
 // credentialSource names where the credential in use comes from, in the
 // order config.Resolve picks it.
 func (a *app) credentialSource(s config.Settings, p config.Profile) (string, bool) {
+	// s.KeySource is what config.Resolve actually used, so an empty or
+	// whitespace-only variable is not named here as the source.
 	switch {
-	case a.apiKey != "":
+	case s.KeySource == "flag":
 		return "API key from --api-key " + maskKey(s.APIKey), true
-	case a.getenv("ANONA_COMPUTE_API_KEY") != "":
-		return "API key from ANONA_COMPUTE_API_KEY " + maskKey(s.APIKey), true
-	case (strings.HasPrefix(a.getenv("ANONA_API_KEY"), "e2b_") || strings.HasPrefix(a.getenv("ANONA_API_KEY"), "ac_")):
-		return "API key from ANONA_API_KEY " + maskKey(s.APIKey), true
-	case a.getenv("E2B_API_KEY") != "":
-		return "API key from E2B_API_KEY " + maskKey(s.APIKey), true
-	case p.APIKey != "":
+	case strings.HasPrefix(s.KeySource, "ANONA_") || s.KeySource == "E2B_API_KEY":
+		return "API key from " + s.KeySource + " " + maskKey(s.APIKey), true
+	case s.KeySource == "profile":
 		return "API key from the config file " + maskKey(s.APIKey), true
 	case s.Session:
 		where := "the OS keychain"

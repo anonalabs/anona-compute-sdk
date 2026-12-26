@@ -65,6 +65,11 @@ func TestSharedSettingsTable(t *testing.T) {
 				if !strings.HasPrefix(sbx, "E2B_SANDBOX_URL ") {
 					t.Fatalf("sandbox refusal = %q, want one naming E2B_SANDBOX_URL", sbx)
 				}
+				// E2B_API_KEY is that provider's key: API calls refuse it too,
+				// as in the SDKs. An Anona key may still reach the Anona API.
+				if s.KeySource == "E2B_API_KEY" && !strings.HasPrefix(api, "E2B_SANDBOX_URL ") {
+					t.Fatalf("API refusal = %q, want one naming E2B_SANDBOX_URL", api)
+				}
 				return
 			default:
 				if !strings.HasPrefix(api, refused+" ") {

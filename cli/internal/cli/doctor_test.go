@@ -63,3 +63,15 @@ func TestDoctor(t *testing.T) {
 		t.Fatalf("unreachable: exit %d\n%s", r.code, r.stdout)
 	}
 }
+
+// A whitespace-only ANONA_COMPUTE_API_KEY counts as unset, so doctor names the
+// variable the key really came from.
+func TestDoctorNamesTheKeySourceInUse(t *testing.T) {
+	e := newEnv(t)
+	e.extra["ANONA_COMPUTE_API_KEY"] = "   "
+	e.extra["E2B_API_KEY"] = testKey
+	r := e.run("doctor")
+	if !strings.Contains(r.stdout, "API key from E2B_API_KEY e2b_") || strings.Contains(r.stdout, "API key from ANONA_COMPUTE_API_KEY") {
+		t.Fatalf("doctor output:\n%s%s", r.stdout, r.stderr)
+	}
+}
