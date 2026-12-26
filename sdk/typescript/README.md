@@ -76,19 +76,29 @@ limit. Each error still extends the e2b error thrown before (`RateLimitError` fo
 same diagnostics channels; the Anona-only calls (`live`, `ssh`, `idlePause`, `help`) always have them.
 
 Environment mapping: `ANONA_API_KEY` → `E2B_API_KEY`, `ANONA_DOMAIN` → `E2B_DOMAIN`
-(default `compute.anonalabs.com`), `ANONA_API_URL` → `E2B_API_URL`. `E2B_*` values win.
-The `anona-compute` CLI's names (`ANONA_COMPUTE_API_KEY`, `ANONA_COMPUTE_DOMAIN`,
-`ANONA_COMPUTE_API_URL`) are read too, at the lowest priority, so one shell setup serves both.
+(default `compute.anonalabs.com`), `ANONA_API_URL` → `E2B_API_URL`, and the same for the
+`anona-compute` CLI's names (`ANONA_COMPUTE_API_KEY`, `ANONA_COMPUTE_DOMAIN`, `ANONA_COMPUTE_API_URL`).
+Since 0.6.0 each setting is read in the same order as the CLI: an argument, then `ANONA_COMPUTE_*`,
+then `ANONA_*`, then `E2B_*`. (Up to 0.5.x, `E2B_*` came first.) `ANONA_API_KEY` counts only when it holds
+an `ac_` or `e2b_` key, so an Anona Memory key there is skipped.
 When two variables for one setting hold different values, the SDK emits a process warning of type `AnonaConfigWarning` once,
-naming the variable it uses and the one 0.6.0 will use: from 0.6.0 the order flips to
-`ANONA_COMPUTE_*`, then `ANONA_*`, then `E2B_*`. Set only one of them.
+naming the variable it uses. Set only one of them. To keep the old order, unset the `ANONA_*` names
+or pass the key and domain in code.
 A `domain` argument also decides the API URL (`https://api.<domain>`), ahead of any API URL variable;
 an explicit API URL argument still wins over it.
 An Anona key (`ANONA_API_KEY` or `ANONA_COMPUTE_API_KEY`) is never sent to a host that only
 `E2B_DOMAIN`, `E2B_API_URL`, `E2B_SANDBOX_URL` or `E2B_DEBUG` chose, unless that host is `compute.anonalabs.com`:
-the request throws `AnonaCredentialError` before anything is sent. Use `E2B_API_KEY` for another
-provider's host, or `ANONA_COMPUTE_DOMAIN` (or a `domain` option) for another Anona Compute host.
-`configure()` checks this too, then copies the key into `E2B_API_KEY` for the stock E2B SDK, as it always has.
+the request throws `AnonaCredentialError` before anything is sent. The message names what to change: put the
+other provider's key in `E2B_API_KEY` and unset the Anona key variables, or set the `ANONA_COMPUTE_*` variable that
+outranks the one that chose the host (`ANONA_COMPUTE_API_URL` against `E2B_API_URL`, `ANONA_COMPUTE_DOMAIN` against
+`E2B_DOMAIN`), or pass a `domain` option.
+The reverse is refused too: a key from `E2B_API_KEY` is not sent to a host an `ANONA_*` variable chose while your own
+`E2B_DOMAIN`, `E2B_API_URL` or `E2B_SANDBOX_URL` points at a different host that is not `compute.anonalabs.com`,
+because that key belongs to that host. `E2B_API_KEY` with an `ANONA_*` host and no such variable is fine.
+An empty or whitespace-only variable counts as unset.
+`configure()` checks both, then copies the key into `E2B_API_KEY` for the stock E2B SDK. It refuses, before changing
+anything, when an Anona key and a different `E2B_API_KEY` are both set: the copy would replace your `E2B_API_KEY` for
+the whole process and every child process. Keep one of them, or pass `apiKey` to `configure()`. The same key in both is fine.
 That copy is not guarded: an `E2B_*` host variable set after the call is read by the stock SDK alone.
 
 Development: `pnpm --filter @anona-labs/compute-sdk test` (fake gateway), `pnpm --filter @anona-labs/compute-sdk test:it`

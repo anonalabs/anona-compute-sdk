@@ -87,7 +87,8 @@ export interface RunnerJobPage {
   nextCursor: string;
 }
 
-function config(): ConnectionConfig {
+/** The connection config every Runners call uses. Exported for tests; Runners is not in the package root. */
+export function config(): ConnectionConfig {
   return new ConnectionConfig({ ...anonaDefaults() });
 }
 

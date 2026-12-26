@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { resetEnvWarnings } from "../src/config.js";
-import { Sandbox, applyEnv, configure } from "../src/index.js";
+import { AnonaCredentialError, Sandbox, applyEnv, configure } from "../src/index.js";
 
 const VARS = [
   "E2B_API_KEY",
@@ -49,8 +49,8 @@ describe("env conflict warning", () => {
     process.env.ANONA_COMPUTE_API_KEY = KEY_B;
     Sandbox.connectionDefaults();
     expect(messages()).toEqual([
-      "anona-compute: E2B_API_KEY and ANONA_COMPUTE_API_KEY are both set with different values; " +
-        "using E2B_API_KEY. From 0.6.0 ANONA_COMPUTE_API_KEY will be used. Set only one of them.",
+      "anona-compute: ANONA_COMPUTE_API_KEY and E2B_API_KEY are both set with different values; " +
+        "using ANONA_COMPUTE_API_KEY. Set only one of them.",
     ]);
     expect(emit.mock.calls[0][1]).toEqual({ type: "AnonaConfigWarning", code: "ANONA_ENV_CONFLICT" });
     expect(messages()[0]).not.toContain(KEY_A);
@@ -67,9 +67,9 @@ describe("env conflict warning", () => {
     Sandbox.connectionDefaults();
     const m = messages().sort();
     expect(m).toHaveLength(2);
-    expect(m[0]).toContain("ANONA_API_URL and ANONA_COMPUTE_API_URL are both set");
-    expect(m[0]).toContain("using ANONA_API_URL");
-    expect(m[1]).toContain("ANONA_DOMAIN and ANONA_COMPUTE_DOMAIN are both set");
+    expect(m[0]).toContain("ANONA_COMPUTE_API_URL and ANONA_API_URL are both set");
+    expect(m[0]).toContain("using ANONA_COMPUTE_API_URL");
+    expect(m[1]).toContain("ANONA_COMPUTE_DOMAIN and ANONA_DOMAIN are both set");
     expect(m.join(" ")).not.toMatch(/[ab]\.test/);
   });
 
@@ -111,25 +111,47 @@ describe("env conflict warning", () => {
     Sandbox.connectionDefaults();
     // The key was passed, so only the domain, which was not, is warned about.
     expect(messages()).toHaveLength(1);
-    expect(messages()[0]).toContain("ANONA_DOMAIN and ANONA_COMPUTE_DOMAIN");
+    expect(messages()[0]).toContain("ANONA_COMPUTE_DOMAIN and ANONA_DOMAIN");
   });
 
   it("names every set variable in a three-way conflict", () => {
-    const e: Record<string, string | undefined> = { E2B_API_KEY: KEY_C, ANONA_API_KEY: KEY_A, ANONA_COMPUTE_API_KEY: KEY_B };
-    applyEnv(e);
+    process.env.E2B_API_KEY = KEY_C;
+    process.env.ANONA_API_KEY = KEY_A;
+    process.env.ANONA_COMPUTE_API_KEY = KEY_B;
+    Sandbox.connectionDefaults();
     expect(messages()).toHaveLength(1);
     expect(messages()[0]).toMatch(
-      /^anona-compute: E2B_API_KEY, ANONA_API_KEY and ANONA_COMPUTE_API_KEY are all set with different values; using E2B_API_KEY\. From 0\.6\.0 ANONA_COMPUTE_API_KEY will be used\./,
+      /^anona-compute: ANONA_COMPUTE_API_KEY, ANONA_API_KEY and E2B_API_KEY are all set with different values; using ANONA_COMPUTE_API_KEY\./,
     );
     for (const k of [KEY_A, KEY_B, KEY_C]) expect(messages()[0]).not.toContain(k);
-    expect(e.E2B_API_KEY).toBe(KEY_C);
+  });
+
+  it("applyEnv refuses to replace a different E2B_API_KEY", () => {
+    // Copying would replace the user's own E2B_API_KEY for the whole process
+    // (child processes too), so configure()/applyEnv refuse instead.
+    const e: Record<string, string | undefined> = { E2B_API_KEY: KEY_C, ANONA_API_KEY: KEY_A, ANONA_COMPUTE_API_KEY: KEY_B };
+    const before = { ...e };
+    let err: unknown;
+    try {
+      applyEnv(e);
+    } catch (x) {
+      err = x;
+    }
+    expect(err).toBeInstanceOf(AnonaCredentialError);
+    const msg = (err as Error).message;
+    expect(msg).toMatch(
+      /^anona-compute: ANONA_COMPUTE_API_KEY, ANONA_API_KEY and E2B_API_KEY are all set with different values\./,
+    );
+    expect(msg).toContain("unset ANONA_COMPUTE_API_KEY and ANONA_API_KEY to use E2B_API_KEY");
+    for (const k of [KEY_A, KEY_B, KEY_C]) expect(msg).not.toContain(k);
+    expect(e).toEqual(before);
   });
 
   it("applyEnv names the winner before copying it", () => {
     const e: Record<string, string | undefined> = { ANONA_API_KEY: KEY_A, ANONA_COMPUTE_API_KEY: KEY_B };
     applyEnv(e);
-    expect(messages()[0]).toContain("using ANONA_API_KEY");
-    expect(e.E2B_API_KEY).toBe(KEY_A);
+    expect(messages()[0]).toContain("using ANONA_COMPUTE_API_KEY");
+    expect(e.E2B_API_KEY).toBe(KEY_B);
   });
 
   it("falls back to console.warn without process.emitWarning", () => {
@@ -140,7 +162,7 @@ describe("env conflict warning", () => {
     try {
       applyEnv({ ANONA_DOMAIN: "a.test", ANONA_COMPUTE_DOMAIN: "b.test" });
       expect(warn).toHaveBeenCalledTimes(1);
-      expect(String(warn.mock.calls[0]?.[0])).toContain("using ANONA_DOMAIN");
+      expect(String(warn.mock.calls[0]?.[0])).toContain("using ANONA_COMPUTE_DOMAIN");
     } finally {
       process.emitWarning = original;
       warn.mockRestore();
@@ -148,29 +170,27 @@ describe("env conflict warning", () => {
     }
   });
 
-  it("names an E2B variable holding the SDK's own copy as a copy", () => {
+  it("does not count an E2B variable holding the SDK's own copy", () => {
     process.env.ANONA_API_KEY = KEY_A;
     configure();
     expect(process.env.E2B_API_KEY).toBe(KEY_A);
     expect(emit).not.toHaveBeenCalled();
     process.env.ANONA_API_KEY = KEY_B; // rotated after the copy
     Sandbox.connectionDefaults();
-    expect(messages()).toEqual([
-      "anona-compute: E2B_API_KEY and ANONA_API_KEY are both set with different values; " +
-        "using E2B_API_KEY (copied from ANONA_API_KEY earlier in this process). " +
-        "From 0.6.0 ANONA_API_KEY will be used. Set only one of them.",
-    ]);
-    for (const k of [KEY_A, KEY_B]) expect(messages()[0]).not.toContain(k);
+    expect(emit).not.toHaveBeenCalled();
+    configure();
+    expect(process.env.E2B_API_KEY).toBe(KEY_B); // and the copy follows the rotation
   });
 
-  it("names a value the user set over the copy plainly", () => {
+  it("counts a value the user set over the copy", () => {
     process.env.ANONA_API_KEY = KEY_A;
     configure();
     process.env.E2B_API_KEY = KEY_C;
     Sandbox.connectionDefaults();
-    expect(messages()).toHaveLength(1);
-    expect(messages()[0]).toContain("using E2B_API_KEY.");
-    expect(messages()[0]).not.toContain("copied");
+    expect(messages()).toEqual([
+      "anona-compute: ANONA_API_KEY and E2B_API_KEY are both set with different values; " +
+        "using ANONA_API_KEY. Set only one of them.",
+    ]);
   });
 
   it("does not let an empty option suppress the warning", () => {
@@ -184,7 +204,7 @@ describe("env conflict warning", () => {
     process.env.ANONA_API_KEY = KEY_C;
     configure({ apiKey: "" });
     expect(messages()).toHaveLength(1);
-    expect(messages()[0]).toContain("ANONA_API_KEY and ANONA_COMPUTE_API_KEY are both set");
+    expect(messages()[0]).toContain("ANONA_COMPUTE_API_KEY and ANONA_API_KEY are both set");
   });
 
   it("does not count empty variables", () => {
@@ -210,44 +230,53 @@ describe("env conflict warning", () => {
       emit = vi.spyOn(process, "emitWarning").mockImplementation(() => {});
     }
     expect(warn).toHaveBeenCalledTimes(1);
-    expect(String(warn.mock.calls[0]?.[0])).toContain("using ANONA_DOMAIN");
+    expect(String(warn.mock.calls[0]?.[0])).toContain("using ANONA_COMPUTE_DOMAIN");
     warn.mockRestore();
   });
 
-  // Every pair and the triple, for each setting: the name used today and the one 0.6.0 will use.
+  // Every pair and the triple, for each setting, listed in reading order: the first is used.
   const SETTINGS: Record<string, [string, string][]> = {
     apiKey: [
-      ["E2B_API_KEY", KEY_A],
-      ["ANONA_API_KEY", KEY_B],
       ["ANONA_COMPUTE_API_KEY", KEY_C],
+      ["ANONA_API_KEY", KEY_B],
+      ["E2B_API_KEY", KEY_A],
     ],
     domain: [
-      ["E2B_DOMAIN", "a.test"],
-      ["ANONA_DOMAIN", "b.test"],
       ["ANONA_COMPUTE_DOMAIN", "c.test"],
+      ["ANONA_DOMAIN", "b.test"],
+      ["E2B_DOMAIN", "a.test"],
     ],
     apiUrl: [
-      ["E2B_API_URL", "https://api.a.test"],
-      ["ANONA_API_URL", "https://api.b.test"],
       ["ANONA_COMPUTE_API_URL", "https://api.c.test"],
+      ["ANONA_API_URL", "https://api.b.test"],
+      ["E2B_API_URL", "https://api.a.test"],
     ],
   };
+  const E2B: Record<string, string> = { apiKey: "E2B_API_KEY", domain: "E2B_DOMAIN", apiUrl: "E2B_API_URL" };
   const COMBOS = [[0, 1], [0, 2], [1, 2], [0, 1, 2]];
   for (const [setting, all] of Object.entries(SETTINGS)) {
     for (const combo of COMBOS) {
       const pairs = combo.map((i) => all[i] as [string, string]);
       const names = pairs.map(([n]) => n);
-      it(`${setting}: ${names.join(" + ")} names today's variable and 0.6.0's`, () => {
-        applyEnv(Object.fromEntries(pairs));
+      it(`${setting}: ${names.join(" + ")} names the Anona variable used`, () => {
+        const e: Record<string, string | undefined> = Object.fromEntries(pairs);
+        if (setting === "apiKey" && names.includes("E2B_API_KEY")) {
+          // A different E2B_API_KEY beside an Anona key: applyEnv refuses to replace it.
+          expect(() => applyEnv(e)).toThrow(AnonaCredentialError);
+          expect(e).toEqual(Object.fromEntries(pairs));
+          return;
+        }
+        applyEnv(e);
         const listed =
           names.length === 2
             ? `${names[0]} and ${names[1]} are both set`
             : `${names[0]}, ${names[1]} and ${names[2]} are all set`;
         expect(messages()).toEqual([
-          `anona-compute: ${listed} with different values; using ${names[0]}. ` +
-            `From 0.6.0 ${names[names.length - 1]} will be used. Set only one of them.`,
+          `anona-compute: ${listed} with different values; using ${names[0]}. Set only one of them.`,
         ]);
+        expect(messages()[0]).not.toContain("0.6.0");
         for (const [, v] of pairs) expect(messages()[0]).not.toContain(v);
+        expect(e[E2B[setting] as string]).toBe(pairs[0]?.[1]); // the stock SDK reads the winner
       });
     }
   }

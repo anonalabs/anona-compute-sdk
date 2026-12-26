@@ -86,7 +86,7 @@ def test_an_anona_key_is_not_sent_to_a_host_only_e2b_chose(monkeypatch, other_ho
     assert f"refusing to send {key_var} there" in msg
     assert KEY not in msg
     assert other_host.arrivals == 0
-    assert isinstance(err, anona_compute.AnonaCredentialError)
+    assert isinstance(err, AnonaCredentialError)
 
 
 def test_the_desktop_sandbox_refuses_too(monkeypatch, other_host):
@@ -114,8 +114,8 @@ def test_the_message(monkeypatch):
         anona_compute.Sandbox._resolve_api_params()
     assert str(e.value) == (
         "anona-compute: E2B_DOMAIN points at api.e2b.invalid, which may be another provider's host; "
-        "refusing to send ANONA_API_KEY there. Set E2B_API_KEY for that host, unset E2B_DOMAIN, "
-        "or use ANONA_COMPUTE_DOMAIN to point at another Anona Compute host."
+        "refusing to send ANONA_API_KEY there. To use that host, put its key in E2B_API_KEY and unset ANONA_API_KEY. "
+        "To stay on Anona Compute, unset E2B_DOMAIN, or set ANONA_COMPUTE_DOMAIN to your Anona Compute domain."
     )
 
 
@@ -143,7 +143,6 @@ def test_configure_refuses_before_copying_the_key(monkeypatch):
 
 def test_e2b_api_key_goes_to_the_e2b_host(monkeypatch, other_host):
     monkeypatch.setenv("E2B_API_KEY", KEY)
-    monkeypatch.setenv("ANONA_API_KEY", "ac_" + "11" * 20)  # present, but not the one used
     monkeypatch.setenv("E2B_API_URL", _host_env("E2B_API_URL", other_host))
     assert _attempt(lambda: OPS["create"](other_host.url)) is None
     assert other_host.key_matched and all(other_host.key_matched)
@@ -151,10 +150,21 @@ def test_e2b_api_key_goes_to_the_e2b_host(monkeypatch, other_host):
 
 def test_e2b_api_key_with_e2b_domain_is_not_refused(monkeypatch, other_host):
     monkeypatch.setenv("E2B_API_KEY", KEY)
-    monkeypatch.setenv("ANONA_API_KEY", "ac_" + "11" * 20)
     monkeypatch.setenv("E2B_DOMAIN", _host_env("E2B_DOMAIN", other_host))
     assert _attempt(lambda: OPS["create"](other_host.url)) is None
     assert other_host.connects == ["api.e2b.invalid:443"] * len(other_host.connects) and other_host.connects
+
+
+@pytest.mark.parametrize("host_var", ["E2B_DOMAIN", "E2B_API_URL"])
+def test_an_anona_key_beside_e2b_api_key_is_used_and_refused(monkeypatch, other_host, host_var):
+    """Since 0.6.0 ANONA_API_KEY beats E2B_API_KEY, so a setup that kept both for
+    two providers now resolves to the Anona key - and is refused, not sent."""
+    monkeypatch.setenv("E2B_API_KEY", "e2b_" + "22" * 20)
+    monkeypatch.setenv("ANONA_API_KEY", KEY)
+    monkeypatch.setenv(host_var, _host_env(host_var, other_host))
+    err = _attempt(lambda: OPS["create"](other_host.url))
+    assert err is not None and host_var in str(err) and "ANONA_API_KEY" in str(err)
+    assert not any(other_host.key_matched) and not other_host.connects
 
 
 @pytest.mark.parametrize("host_var", ["E2B_DOMAIN", "E2B_API_URL"])
@@ -367,3 +377,188 @@ def test_configure_debug_is_an_argument(monkeypatch):
     monkeypatch.setenv("ANONA_API_KEY", KEY)
     anona_compute.configure(debug=True)
     assert credential_refusal() is None
+
+
+# --- the advice in a refusal really resolves it --------------------------------------
+
+
+@pytest.mark.parametrize(
+    "var,value,fix",
+    [
+        ("E2B_DOMAIN", "e2b.invalid", {"ANONA_COMPUTE_DOMAIN": "compute.anonalabs.com"}),
+        ("E2B_API_URL", "https://api.e2b.invalid", {"ANONA_COMPUTE_API_URL": "https://api.compute.anonalabs.com"}),
+        ("E2B_DEBUG", "true", {"ANONA_COMPUTE_API_URL": "https://api.compute.anonalabs.com"}),
+    ],
+)
+def test_the_stay_on_anona_advice_resolves_the_refusal(var, value, fix):
+    env = {"ANONA_API_KEY": KEY, var: value}
+    msg = credential_refusal(environ=env)
+    assert msg is not None
+    (name,) = fix
+    assert f"set {name} to your Anona Compute" in msg
+    # The ANONA_COMPUTE_DOMAIN advice for an API URL variable would not help: say so by testing it.
+    if var != "E2B_DOMAIN":
+        assert "ANONA_COMPUTE_DOMAIN" not in msg
+        assert credential_refusal(environ={**env, "ANONA_COMPUTE_DOMAIN": "compute.anonalabs.com"}) is not None
+    assert credential_refusal(environ={**env, **fix}) is None
+    assert credential_refusal(environ={k: v for k, v in env.items() if k != var}) is None
+
+
+def test_the_sandbox_url_advice_is_only_to_unset_it():
+    env = {"ANONA_API_KEY": KEY, "E2B_SANDBOX_URL": "https://sbx.e2b.invalid"}
+    msg = credential_refusal(environ=env)
+    assert msg is not None and msg.endswith("To stay on Anona Compute, unset E2B_SANDBOX_URL.")
+    assert credential_refusal(environ={"ANONA_API_KEY": KEY}) is None
+
+
+def test_the_use_that_host_advice_names_every_anona_key():
+    """Unsetting only ANONA_COMPUTE_API_KEY would promote ANONA_API_KEY, refused again."""
+    env = {"ANONA_COMPUTE_API_KEY": KEY, "ANONA_API_KEY": "ac_" + "77" * 20, "E2B_API_URL": "https://api.e2b.invalid"}
+    msg = credential_refusal(environ=env)
+    assert "refusing to send ANONA_COMPUTE_API_KEY there" in msg
+    assert "put its key in E2B_API_KEY and unset ANONA_COMPUTE_API_KEY and ANONA_API_KEY." in msg
+    assert credential_refusal(environ={**env, "ANONA_COMPUTE_API_KEY": ""}) is not None  # half the advice
+    following = {"E2B_API_KEY": "e2b_" + "88" * 20, "E2B_API_URL": "https://api.e2b.invalid"}
+    assert credential_refusal(environ=following) is None
+
+
+# --- the mirror: an E2B key is not sent to an Anona host while E2B_* points elsewhere ---
+
+E2B_KEY = "e2b_" + "3c" * 20
+
+
+@pytest.mark.parametrize(
+    "anona,e2b",
+    [
+        ({"ANONA_DOMAIN": "anona.invalid"}, {"E2B_DOMAIN": "e2b.invalid"}),
+        ({"ANONA_DOMAIN": "compute.anonalabs.com"}, {"E2B_DOMAIN": "e2b.invalid"}),
+        ({"ANONA_API_URL": "https://api.anona.invalid"}, {"E2B_API_URL": "https://api.e2b.invalid"}),
+        ({"ANONA_COMPUTE_API_URL": "https://api.compute.anonalabs.com"}, {"E2B_DOMAIN": "e2b.invalid"}),
+        ({"ANONA_DOMAIN": "anona.invalid"}, {"E2B_SANDBOX_URL": "https://sbx.e2b.invalid"}),
+    ],
+)
+def test_an_e2b_key_is_not_sent_to_an_anona_host_while_e2b_points_elsewhere(monkeypatch, anona, e2b):
+    monkeypatch.setenv("E2B_API_KEY", E2B_KEY)
+    for k, v in {**anona, **e2b}.items():
+        monkeypatch.setenv(k, v)
+    (var,) = e2b
+    (decider,) = anona
+    msg = credential_refusal()
+    assert msg is not None and msg.startswith(f"anona-compute: {var} ")
+    assert "E2B_API_KEY looks like that provider's key" in msg and f"that {decider} chose" in msg
+    assert E2B_KEY not in msg
+    with pytest.raises(AnonaCredentialError):
+        anona_compute.Sandbox._resolve_api_params()
+    with pytest.raises(AnonaCredentialError):
+        Runners()._config  # noqa: B018
+    before = {k: v for k, v in os.environ.items() if k.startswith("E2B_")}
+    with pytest.raises(AnonaCredentialError):
+        anona_compute.configure()
+    assert {k: v for k, v in os.environ.items() if k.startswith("E2B_")} == before
+
+
+def test_the_mirror_refusal_sends_nothing(monkeypatch, other_host):
+    monkeypatch.setenv("E2B_API_KEY", KEY)
+    monkeypatch.setenv("ANONA_API_URL", other_host.url)  # the "Anona" host, a listener here
+    monkeypatch.setenv("E2B_DOMAIN", "e2b.invalid")
+    err = _attempt(lambda: OPS["create"](other_host.url))
+    assert err is not None and "E2B_DOMAIN points at api.e2b.invalid" in str(err)
+    assert other_host.arrivals == 0
+
+
+@pytest.mark.parametrize(
+    "env",
+    [
+        {"ANONA_DOMAIN": "anona.invalid"},  # E2B_API_KEY with an Anona host: a normal setup
+        {"ANONA_DOMAIN": "anona.invalid", "E2B_DOMAIN": "compute.anonalabs.com"},  # E2B_* names Anona
+        {"ANONA_DOMAIN": "anona.invalid", "E2B_DOMAIN": "ANONA.invalid."},  # the same host
+        {"ANONA_API_URL": "https://api.anona.invalid", "E2B_API_URL": "https://API.anona.invalid:443/"},
+        {"ANONA_DOMAIN": "anona.invalid", "E2B_SANDBOX_URL": "https://compute.anonalabs.com/"},
+        {"ANONA_DOMAIN": "anona.invalid", "E2B_DOMAIN": "   "},  # blank counts as unset
+        {"E2B_DOMAIN": "e2b.invalid"},  # no Anona host at all
+    ],
+)
+def test_an_e2b_key_beside_an_anona_host_is_allowed(env):
+    assert credential_refusal(environ={"E2B_API_KEY": E2B_KEY, **env}) is None
+
+
+def test_the_mirror_does_not_cover_hosts_chosen_in_code(monkeypatch):
+    env = {"E2B_API_KEY": E2B_KEY, "E2B_DOMAIN": "e2b.invalid"}
+    assert credential_refusal({"domain": "anona.invalid"}, env) is None
+    assert credential_refusal({"api_url": "https://api.anona.invalid"}, env) is None
+    monkeypatch.setenv("E2B_API_KEY", E2B_KEY)
+    monkeypatch.setenv("E2B_DOMAIN", "e2b.invalid")
+    anona_compute.configure(domain="anona.invalid")  # a host chosen in code
+    assert credential_refusal() is None
+
+
+# --- configure() with both key families ---------------------------------------------
+
+
+def test_configure_refuses_an_anona_key_beside_a_different_e2b_api_key(monkeypatch):
+    monkeypatch.setenv("ANONA_API_KEY", KEY)
+    monkeypatch.setenv("E2B_API_KEY", E2B_KEY)
+    before = {k: v for k, v in os.environ.items() if k.startswith("E2B_")}
+    with pytest.raises(AnonaCredentialError) as e:
+        anona_compute.configure()
+    msg = str(e.value)
+    assert msg == (
+        "anona-compute: ANONA_API_KEY and E2B_API_KEY are both set with different values. configure() copies "
+        "one key into E2B_API_KEY for the stock E2B SDK, in this process and every child process, so it will "
+        "not choose between them. Unset E2B_API_KEY to use ANONA_API_KEY, unset ANONA_API_KEY to use "
+        "E2B_API_KEY, or pass api_key= to configure()."
+    )
+    assert KEY not in msg and E2B_KEY not in msg
+    assert {k: v for k, v in os.environ.items() if k.startswith("E2B_")} == before
+
+
+def test_configure_allows_the_same_key_in_both(monkeypatch):
+    monkeypatch.setenv("ANONA_COMPUTE_API_KEY", KEY)
+    monkeypatch.setenv("E2B_API_KEY", KEY)
+    anona_compute.configure()
+    assert os.environ["E2B_API_KEY"] == KEY
+
+
+def test_configure_allows_when_the_winning_key_matches(monkeypatch):
+    # ANONA_COMPUTE_API_KEY wins and equals E2B_API_KEY, so nothing is replaced.
+    other = "ac_" + "4d" * 20
+    monkeypatch.setenv("ANONA_COMPUTE_API_KEY", KEY)
+    monkeypatch.setenv("E2B_API_KEY", KEY)
+    monkeypatch.setenv("ANONA_API_KEY", other)
+    anona_compute.configure()
+    assert os.environ["E2B_API_KEY"] == KEY
+
+
+def test_configure_names_the_winning_key(monkeypatch):
+    monkeypatch.setenv("ANONA_COMPUTE_API_KEY", KEY)
+    monkeypatch.setenv("E2B_API_KEY", E2B_KEY)
+    monkeypatch.setenv("ANONA_API_KEY", E2B_KEY)
+    with pytest.raises(AnonaCredentialError) as e:
+        anona_compute.configure()
+    msg = str(e.value)
+    assert msg.startswith("anona-compute: ANONA_COMPUTE_API_KEY and E2B_API_KEY are both set")
+    assert "Unset E2B_API_KEY to use ANONA_COMPUTE_API_KEY, unset ANONA_COMPUTE_API_KEY to use E2B_API_KEY" in msg
+
+
+@pytest.mark.parametrize(
+    "env,expect",
+    [
+        ({"ANONA_API_KEY": KEY}, KEY),  # only the Anona key: copied as before
+        ({"E2B_API_KEY": E2B_KEY}, E2B_KEY),  # only the E2B key: left as it is
+        ({"ANONA_API_KEY": MEMORY_KEY, "E2B_API_KEY": E2B_KEY}, E2B_KEY),  # a Memory key is not a compute key
+        ({"ANONA_COMPUTE_API_KEY": "   ", "E2B_API_KEY": E2B_KEY}, E2B_KEY),  # blank counts as unset
+    ],
+)
+def test_configure_with_one_key_is_unchanged(monkeypatch, env, expect):
+    for k, v in env.items():
+        monkeypatch.setenv(k, v)
+    anona_compute.configure()
+    assert os.environ["E2B_API_KEY"] == expect
+
+
+def test_configure_with_an_api_key_argument_is_not_a_mixed_setup(monkeypatch):
+    monkeypatch.setenv("ANONA_API_KEY", KEY)
+    monkeypatch.setenv("E2B_API_KEY", E2B_KEY)
+    anona_compute.configure(api_key=KEY)
+    assert os.environ["E2B_API_KEY"] == KEY
+    anona_compute.configure()  # E2B_API_KEY now holds configure()'s own value

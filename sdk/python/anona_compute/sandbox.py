@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 from typing import Any, Literal, Mapping, Self, Unpack
 
 from e2b.connection_config import ApiParams
@@ -11,9 +10,10 @@ from anona_compute._capacity import OnCapacityWait
 from anona_compute._config import (
     DEFAULT_DOMAIN,
     _explicit,
-    compute_key,
     domain_api_url,
     guard_credentials,
+    resolve_api_url,
+    resolve_setting,
     warn_env_conflicts,
 )
 from anona_compute._extras import HelpRollbackMixin
@@ -77,17 +77,17 @@ def anona_defaults(explicit: Mapping[str, Any] | None = None) -> ApiParams:
     # A domain passed without an API URL decides the URL as well, ahead of any API URL variable.
     derived = domain_api_url(explicit)
     warn_env_conflicts(explicit=_explicit(**{**explicit, "api_url": explicit.get("api_url") or derived}))
+    # Each setting as resolved (ANONA_COMPUTE_*, ANONA_*, E2B_*; since 0.6.0), passed
+    # explicitly so that an E2B_* variable e2b would read itself cannot beat it.
     params: ApiParams = {}
-    if not os.getenv("E2B_DOMAIN"):
-        params["domain"] = os.getenv("ANONA_DOMAIN") or os.getenv("ANONA_COMPUTE_DOMAIN") or DEFAULT_DOMAIN
-    key = compute_key(os.getenv("ANONA_API_KEY")) or os.getenv("ANONA_COMPUTE_API_KEY")
-    if not os.getenv("E2B_API_KEY") and key:
+    key, _ = resolve_setting("api_key", explicit)
+    if key:
         params["api_key"] = key
-    url = os.getenv("ANONA_API_URL") or os.getenv("ANONA_COMPUTE_API_URL")
-    if not os.getenv("E2B_API_URL") and url:
+    domain, _ = resolve_setting("domain", explicit)
+    params["domain"] = domain or DEFAULT_DOMAIN
+    url, decided_by = resolve_api_url({**explicit, "api_url": explicit.get("api_url") or derived})
+    if decided_by not in ("default", "E2B_DEBUG"):
         params["api_url"] = url
-    if derived:
-        params["api_url"] = derived
     return params
 
 
