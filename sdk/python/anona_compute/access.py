@@ -28,7 +28,10 @@ from urllib.parse import quote
 import e2b
 from e2b.connection_config import ApiParams, ConnectionConfig
 from e2b.exceptions import InvalidArgumentException
+from e2b.sandbox.sandbox_api import SandboxNetworkUpdate
+from e2b.sandbox.utils import class_method_variant
 
+from anona_compute.network import check_network_update, needs_anona_body, put_network
 from anona_compute._http import get_json, post_json, put_json
 
 #: Default lifetime of a preview link, in seconds.
@@ -149,6 +152,25 @@ class AccessMixin(e2b.Sandbox):
         request. The result can hold the API key: do not log it. Raises ``AnonaCredentialError`` where a
         request with these options would be refused."""
         return cls._resolve_api_params(**opts)
+
+    @class_method_variant("_cls_update_network")
+    def update_network(self, network: SandboxNetworkUpdate, **opts: Unpack[ApiParams]) -> None:  # type: ignore[override]
+        """``e2b.Sandbox.update_network`` that also takes ``allow_public_traffic`` and ``mask_request_host``.
+
+        ``{"allow_public_traffic": False}`` makes a public sandbox private and leaves the outbound policy as
+        it is; send those two settings in their own call, without egress fields. Any other update replaces
+        the whole outbound policy, as in the stock SDK. A key it does not know raises
+        ``InvalidArgumentException`` before any request, where the stock SDK drops it and sends the rest.
+        """
+        type(self)._cls_update_network(sandbox_id=self.sandbox_id, network=network, **self.connection_config.get_api_params(**opts))
+
+    @classmethod
+    def _cls_update_network(cls, sandbox_id: str, network: SandboxNetworkUpdate, **opts: Unpack[ApiParams]) -> None:  # type: ignore[override]
+        check_network_update(network)
+        if needs_anona_body(network):
+            put_network(cls._api_config(**opts), sandbox_id, network)
+            return
+        e2b.Sandbox._cls_update_network(sandbox_id=sandbox_id, network=network, **cls._resolve_api_params(**opts))
 
     def create_preview_link(self, port: int, ttl: int = DEFAULT_PREVIEW_TTL) -> PreviewLink:
         """A signed link that lets anyone open ``port`` of this sandbox for ``ttl`` seconds (60 to 86400,

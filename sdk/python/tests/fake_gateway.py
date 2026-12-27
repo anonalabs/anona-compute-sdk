@@ -31,6 +31,7 @@ def fake_jws(claims: Dict[str, Any]) -> str:
 class FakeGateway:
     def __init__(self) -> None:
         self.requests: List[Tuple[str, str, Dict[str, str], Optional[Any]]] = []
+        self.network_updates: List[Tuple[str, Optional[Any]]] = []
         self.revoked: List[str] = []
         self.sandboxes: Dict[str, Dict[str, Any]] = {}
         # Named snapshots, by id: {"name": str | None, "source": sandbox id}.
@@ -199,6 +200,20 @@ class FakeGateway:
                 if self.headers.get("X-API-Key") != API_KEY:
                     return self._send(401, {"code": 401, "message": "Invalid API key"})
                 parts = self.path.strip("/").split("/")
+                if parts[0] == "sandboxes" and len(parts) == 3 and parts[2] == "network":
+                    # E2B's network update, with the gateway's rule for public access:
+                    # it can be turned off on a running sandbox, never on.
+                    if parts[1] not in gw.sandboxes:
+                        return self._send(404, {"code": 404, "message": "sandbox not found"})
+                    sb = gw.sandboxes[parts[1]]
+                    public = (body or {}).get("allowPublicTraffic")
+                    if public is True and not sb.get("allowPublicTraffic"):
+                        return self._send(400, {"code": 400, "error_code": "network_setting_fixed",
+                                                "message": "public access can be turned off on a running sandbox but not on"})
+                    if public is False:
+                        sb["allowPublicTraffic"] = False
+                    gw.network_updates.append((parts[1], body))
+                    return self._send(204, None)
                 if parts[:2] != ["v1", "sandboxes"] or len(parts) < 4:
                     return self._send(404, {"code": 404, "message": "not found"})
                 sid = parts[2]
