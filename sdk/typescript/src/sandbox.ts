@@ -4,6 +4,7 @@ import {
   Sandbox as E2BSandbox,
   type SandboxApiOpts,
   type SandboxConnectOpts,
+  type SandboxNetworkUpdate,
   type SandboxOpts,
 } from "e2b";
 
@@ -23,6 +24,7 @@ import { type ExplicitOpts, anonaDefaults } from "./config.js";
 import { Help, type AskForHelpOpts, type HelpRequest } from "./help.js";
 import { IdlePause } from "./idle.js";
 import { Live } from "./live.js";
+import { type AnonaNetworkUpdate, checkNetworkUpdate, putIngress } from "./network.js";
 import { type RollbackOpts, type RollbackResult, rollback } from "./rollback.js";
 import { Ssh } from "./ssh.js";
 import { withTailscale } from "./tailscale.js";
@@ -242,6 +244,24 @@ export class Sandbox extends E2BSandbox {
   /** `revokePreviewLinks` by sandbox ID. */
   static revokeSandboxPreviewLinks(sandboxId: string, opts?: ConnectionOpts): Promise<void> {
     return revokePreviewLinks(new ConnectionConfig(this.resolveOpts(opts)), sandboxId);
+  }
+
+  /**
+   * e2b's `updateNetwork`, which also takes `allowPublicTraffic` and `maskRequestHost`.
+   * `{ allowPublicTraffic: false }` makes a public sandbox private and leaves the outbound policy as it is;
+   * send those two settings in their own call, without egress fields. Any other update replaces the whole
+   * outbound policy, as in the stock SDK. A key it does not know throws `InvalidArgumentError` before any
+   * request, where the stock SDK drops it and sends the rest.
+   */
+  override async updateNetwork(network: AnonaNetworkUpdate, opts?: Pick<SandboxOpts, "requestTimeoutMs" | "signal">): Promise<void> {
+    if (checkNetworkUpdate(network)) return putIngress(this.connectionConfig, this.sandboxId, network);
+    return super.updateNetwork(network as SandboxNetworkUpdate, opts);
+  }
+
+  /** `updateNetwork` by sandbox ID. */
+  static override async updateNetwork(sandboxId: string, network: AnonaNetworkUpdate, opts?: SandboxApiOpts): Promise<void> {
+    if (checkNetworkUpdate(network)) return putIngress(new ConnectionConfig(this.resolveOpts(opts)), sandboxId, network);
+    return super.updateNetwork(sandboxId, network as SandboxNetworkUpdate, opts);
   }
 
   /** This sandbox's sharing settings: `allowPublicTraffic` and the list of `publicPorts`. */

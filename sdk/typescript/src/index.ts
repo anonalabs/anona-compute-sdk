@@ -18,6 +18,7 @@ export {
   type PreviewLinkOpts,
   type SandboxAccess,
 } from "./access.js";
+export { ANONA_NETWORK_KEYS, E2B_NETWORK_KEYS, type AnonaIngressUpdate, type AnonaNetworkUpdate } from "./network.js";
 export {
   CAPACITY_WAIT_ENV,
   DEFAULT_WAIT_FOR_CAPACITY_MS,

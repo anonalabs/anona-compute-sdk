@@ -40,7 +40,9 @@ export class FakeGateway {
   readonly faults: Fault[] = [];
   readonly revoked: string[] = [];
   /** endAt is null for a sandbox without a deadline, as in the gateway's table. */
-  readonly sandboxes = new Map<string, { templateID: string; endAt: Date | null; publicPorts?: number[]; name?: string }>();
+  readonly sandboxes = new Map<string, { templateID: string; endAt: Date | null; publicPorts?: number[]; name?: string; allowPublicTraffic?: boolean }>();
+  /** Bodies of PUT /sandboxes/{id}/network, in order. */
+  readonly networkUpdates: { id: string; body: unknown }[] = [];
   /** The team's plan; "free" refuses public ports. */
   plan = "pro";
   url = "";
@@ -87,7 +89,7 @@ export class FakeGateway {
   /** GET /v1/sandboxes/{id}/access (handlers/access/access.go Settings). */
   accessJson(id: string) {
     const sbx = this.sandboxes.get(id)!;
-    return { sandboxID: id, allowPublicTraffic: false, publicPorts: sbx.publicPorts ?? [], idlePauseMinutes: 0 };
+    return { sandboxID: id, allowPublicTraffic: sbx.allowPublicTraffic ?? false, publicPorts: sbx.publicPorts ?? [], idlePauseMinutes: 0 };
   }
 
   /** The end_at the gateway records for a timeout set now (longrun.go deadline). */
@@ -141,6 +143,19 @@ export class FakeGateway {
       const id = decodeURIComponent(parts[1] ?? "");
       if (parts[0] === "templates" && parts.length === 2 && this.snapshots.delete(id)) return this.send(res, 204);
       return this.send(res, 404, { code: 404, message: "template or snapshot not found" });
+    }
+    if (req.method === "PUT" && parts[0] === "sandboxes" && parts.length === 3 && parts[2] === "network") {
+      // E2B's network update, with the gateway's rule for public access: off on a running sandbox, never on.
+      const id = decodeURIComponent(parts[1] ?? "");
+      const sbx = this.sandboxes.get(id);
+      if (!sbx) return this.send(res, 404, { code: 404, message: "sandbox not found" });
+      const pub = (body ?? {}).allowPublicTraffic;
+      if (pub === true && !sbx.allowPublicTraffic) {
+        return this.send(res, 400, { code: 400, error_code: "network_setting_fixed", message: "public access can be turned off on a running sandbox but not on" });
+      }
+      if (pub === false) sbx.allowPublicTraffic = false;
+      this.networkUpdates.push({ id, body });
+      return this.send(res, 204);
     }
     if (parts[0] === "v1" && parts[1] === "sandboxes" && (req.method === "PUT" || (req.method === "GET" && parts[3] === "access"))) {
       // handlers/access: access settings, public ports and rename.
