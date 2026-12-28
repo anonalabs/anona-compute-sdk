@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -482,6 +483,9 @@ func buildNetwork(file string, allowOut, injects []string) (json.RawMessage, err
 		}
 		if !json.Valid(b) {
 			return nil, usageErr("--network-file: %s is not valid JSON", file)
+		}
+		if string(bytes.TrimSpace(b)) == "null" {
+			return nil, usageErr("--network-file: %s holds null; give a JSON object, or {} for the default policy", file)
 		}
 		if len(allowOut) > 0 || len(injects) > 0 {
 			return nil, usageErr("--network-file replaces the whole network document; do not combine it with --allow-out or --vault-inject")

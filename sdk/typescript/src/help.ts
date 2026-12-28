@@ -15,7 +15,8 @@
 import { type ConnectionConfig, InvalidArgumentError, NotFoundError } from "e2b";
 import { readFileSync } from "node:fs";
 
-import { getJson, postJson, toError } from "./http.js";
+import { requireKnown } from "./guard.js";
+import { getJson, postJson, type RequestOpts, toError } from "./http.js";
 
 /** Longest single long-poll the gateway honours is 50 s; use less. */
 export const POLL_SECONDS = 45;
@@ -66,6 +67,8 @@ export interface AskForHelpOpts {
   wait?: boolean;
   /** Seconds to wait, 30 to 14400 (default 900). */
   timeoutSeconds?: number;
+  /** Cancels the calls, the wait included. */
+  signal?: AbortSignal;
   /** Test hooks. */
   now?: () => number;
 }
@@ -75,7 +78,11 @@ function chars(s: string): number {
   return [...s].length;
 }
 
-function check(o: AskForHelpOpts): number {
+const ASK_KEYS = ["reason", "message", "wait", "timeoutSeconds", "signal", "now"];
+const ALIASES = { timeout: "did you mean timeoutSeconds?", timeout_seconds: "did you mean timeoutSeconds?" };
+
+function check(o: AskForHelpOpts, also: readonly string[] = []): number {
+  requireKnown("askForHelp", o, [...ASK_KEYS, ...also], ALIASES);
   const t = o.timeoutSeconds ?? DEFAULT_TIMEOUT_SECONDS;
   if (typeof o.reason !== "string" || !o.reason.trim() || chars(o.reason.trim()) > MAX_REASON) {
     throw new InvalidArgumentError(`reason is required: short text of at most ${MAX_REASON} characters`);
@@ -135,20 +142,23 @@ export class Help {
   /** Raise a request and return at once. */
   async request(opts: AskForHelpOpts): Promise<HelpRequest> {
     const t = check(opts);
-    return toHelpRequest(await postJson<HelpRequest>(this.config, this.path, body(opts, t)));
+    return toHelpRequest(await postJson<HelpRequest>(this.config, this.path, body(opts, t), { signal: opts.signal }));
   }
 
   /** Read a request; `waitSeconds` (at most 50) long-polls while it is open. */
-  async get(requestId: string, waitSeconds = 0): Promise<HelpRequest> {
+  async get(requestId: string, waitSeconds = 0, opts?: RequestOpts): Promise<HelpRequest> {
     const q = waitSeconds ? `?wait=${Math.floor(waitSeconds)}` : "";
     return toHelpRequest(
-      await getJson<HelpRequest>(this.config, `${this.path}/${encodeURIComponent(requestId)}${q}`, pollTimeoutMs(this.config, waitSeconds)),
+      await getJson<HelpRequest>(this.config, `${this.path}/${encodeURIComponent(requestId)}${q}`, {
+        signal: opts?.signal,
+        requestTimeoutMs: pollTimeoutMs(this.config, waitSeconds) ?? opts?.requestTimeoutMs,
+      }),
     );
   }
 
   /** Mark a request done, which releases the agent waiting on it. Needs a key allowed to manage integrations. */
-  async done(requestId: string): Promise<HelpRequest> {
-    return toHelpRequest(await postJson<HelpRequest>(this.config, `${this.path}/${encodeURIComponent(requestId)}/done`, {}));
+  async done(requestId: string, opts?: RequestOpts): Promise<HelpRequest> {
+    return toHelpRequest(await postJson<HelpRequest>(this.config, `${this.path}/${encodeURIComponent(requestId)}/done`, {}, opts));
   }
 
   /** Raise a request and, unless `wait` is false, wait until a person marks it done or `timeoutSeconds` pass. */
@@ -156,7 +166,7 @@ export class Help {
     const t = check(opts);
     const first = await this.request(opts);
     if (opts.wait === false) return first;
-    return waitFor((id, w) => this.get(id, w), first, t, opts.now ?? Date.now);
+    return waitFor((id, w) => this.get(id, w, { signal: opts.signal }), first, t, opts.now ?? Date.now);
   }
 }
 
@@ -220,7 +230,7 @@ export interface InsideOpts {
 export async function askForHelp(opts: AskForHelpOpts & InsideOpts): Promise<HelpRequest> {
   const creds = sandboxCredentials(opts.env, opts.files);
   if (!creds) throw new NotFoundError("help requests are not enabled for this sandbox");
-  const t = check(opts);
+  const t = check(opts, ["env", "files", "fetch"]);
   const f = opts.fetch ?? fetch;
   const call = async (method: string, path: string, payload?: unknown): Promise<HelpRequest> => {
     const res = await f(creds.url + path, {
@@ -232,7 +242,9 @@ export async function askForHelp(opts: AskForHelpOpts & InsideOpts): Promise<Hel
         ...(payload === undefined ? {} : { "Content-Type": "application/json" }),
       },
       body: payload === undefined ? undefined : JSON.stringify(payload),
-      signal: AbortSignal.timeout((POLL_SECONDS + 20) * 1000),
+      signal: opts.signal
+        ? AbortSignal.any([opts.signal, AbortSignal.timeout((POLL_SECONDS + 20) * 1000)])
+        : AbortSignal.timeout((POLL_SECONDS + 20) * 1000),
     });
     if (!res.ok) throw await toError(res);
     return toHelpRequest(await res.json());

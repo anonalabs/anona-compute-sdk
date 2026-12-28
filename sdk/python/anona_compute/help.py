@@ -28,6 +28,7 @@ import httpx
 from e2b.connection_config import ConnectionConfig
 from e2b.exceptions import InvalidArgumentException, NotFoundException
 
+from anona_compute._guard import refuses_unknown
 from anona_compute._http import _error, get_json, post_json
 
 #: Longest single long-poll the gateway honours (helprequests.MaxWait).
@@ -126,6 +127,9 @@ def _poll_timeout(config: ConnectionConfig, wait: int) -> Optional[float]:
     return max(t, float(own)) if own else t
 
 
+_ALIASES = dict.fromkeys(("timeoutSeconds", "timeout_seconds"), "did you mean timeout?")
+
+
 class Help:
     """``sandbox.help``: ask a person for help from outside the sandbox, with your API key."""
 
@@ -137,6 +141,7 @@ class Help:
     def _path(self) -> str:
         return f"/v1/sandboxes/{quote(self._sandbox_id, safe='')}/help-requests"
 
+    @refuses_unknown(_ALIASES)
     def request(self, reason: str, message: Optional[str] = None, timeout: float = DEFAULT_TIMEOUT) -> HelpRequest:
         """Raise a request and return at once. ``timeout`` is how long it stays open."""
         t = _check(reason, message, timeout)
@@ -155,6 +160,7 @@ class Help:
         """Mark a request done, which releases the agent waiting on it. Needs a key allowed to manage integrations."""
         return HelpRequest._from(post_json(self._config, f"{self._path}/{quote(request_id, safe='')}/done", {}) or {})
 
+    @refuses_unknown(_ALIASES)
     def ask(
         self,
         reason: str,
@@ -224,6 +230,7 @@ def _first_line(path: str) -> str:
         return ""
 
 
+@refuses_unknown(_ALIASES)
 def ask_for_help(
     reason: str,
     message: Optional[str] = None,

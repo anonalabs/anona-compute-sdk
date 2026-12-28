@@ -15,7 +15,7 @@ import (
 // are all public; the dashboard's Share preview panel says the same.
 const publicSandboxNote = "note: every port you serve in this sandbox is already public to anyone with its address. " +
 	"A signed link adds nothing, and --revoke does not close any port.\n" +
-	"To keep ports private, create the sandbox with --network-file holding {\"allowPublicTraffic\": false}; a running sandbox cannot be switched.\n"
+	"To make ports private, send {\"allowPublicTraffic\": false} with `anona-compute network --network-file`, or set it at create.\n"
 
 // accessNoteTimeout bounds the access read behind publicSandboxNote.
 const accessNoteTimeout = 3 * time.Second
@@ -32,9 +32,9 @@ Anyone with the link can open that port in a browser until it expires (--ttl,
 default 1h, at most 24h): the sandbox edge exchanges it for a cookie scoped to
 that port's host. Other ports and envd stay private, unless the sandbox allows
 public traffic: on paid plans a new sandbox does, and then every port is open to
-anyone and --private on one port does not close it (the command says so). Create
-the sandbox with --network-file holding {"allowPublicTraffic": false} to keep
-ports private.
+anyone and --private on one port does not close it (the command says so). Give
+{"allowPublicTraffic": false} in a --network-file, at create or with the network
+command, to make ports private.
 
   anona-compute preview <id> 3000
   anona-compute preview <id> 3000 --ttl 15m
@@ -49,7 +49,25 @@ ports private.
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
 			id := args[0]
-			if !revoke {
+			f := cmd.Flags()
+			if revoke {
+				if len(args) > 1 || f.Changed("public") || f.Changed("private") || f.Changed("ttl") {
+					return usageErr("--revoke ends every link of the sandbox and changes no port, so give it with SANDBOX_ID only")
+				}
+			} else {
+				if f.Changed("public") && f.Changed("private") {
+					return usageErr("--public and --private exclude each other")
+				}
+				if f.Changed("private") && !private {
+					return usageErr("--private=false is not clear: use --public to make the port public, or leave the flag out for a preview link")
+				}
+				// --public=false asks for a private port, never for a link.
+				if f.Changed("public") && !public {
+					private = true
+				}
+				if (public || private) && f.Changed("ttl") {
+					return usageErr("--ttl is how long a preview link lasts; --public and --private do not expire, so leave --ttl out")
+				}
 				port, err := strconv.Atoi(args[1])
 				if err != nil || port < 1 || port > 65535 {
 					return usageErr("PORT must be 1 to 65535")
@@ -76,9 +94,6 @@ ports private.
 			}
 			port, _ := strconv.Atoi(args[1]) // checked above
 			if public || private {
-				if public && private {
-					return usageErr("--public and --private exclude each other")
-				}
 				s, err := cl.SetPortPublic(a.ctx, id, port, public)
 				if err != nil {
 					return explainPortError(err)
@@ -94,7 +109,7 @@ ports private.
 						a.printf("port %d of %s is listed public; this sandbox allows public traffic on every port anyway\n", port, id)
 					} else {
 						a.printf("port %d of %s has no public listing, but it is STILL reachable by anyone: this sandbox allows public traffic on every port.\n"+
-							"A running sandbox cannot be switched; create it with --network-file holding {\"allowPublicTraffic\": false} to keep ports private.\n", port, id)
+							"To make ports private, send {\"allowPublicTraffic\": false} with `anona-compute network --network-file`, or set it at create.\n", port, id)
 					}
 					return nil
 				}

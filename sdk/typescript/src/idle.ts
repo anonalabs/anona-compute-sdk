@@ -26,7 +26,7 @@
  */
 import { type ConnectionConfig, InvalidArgumentError } from "e2b";
 
-import { getJson, putJson } from "./http.js";
+import { getJson, putJson, type RequestOpts } from "./http.js";
 
 /** Longest idle time the gateway accepts (store.MaxIdlePauseMinutes): one week. */
 export const MAX_IDLE_PAUSE_MINUTES = 10080;
@@ -47,8 +47,8 @@ export class IdlePause {
   }
 
   /** Minutes of idleness before this sandbox pauses; `0` when off. */
-  async get(): Promise<number> {
-    const body = await getJson<AccessResponse>(this.config, `${this.path}/access`);
+  async get(opts?: RequestOpts): Promise<number> {
+    const body = await getJson<AccessResponse>(this.config, `${this.path}/access`, opts);
     return body?.idlePauseMinutes ?? 0;
   }
 
@@ -56,19 +56,19 @@ export class IdlePause {
    * Pause this sandbox after `minutes` without use. `0` turns it off.
    * Returns the value the gateway recorded, which is what later reads will show.
    */
-  async set(minutes: number): Promise<number> {
+  async set(minutes: number, opts?: RequestOpts): Promise<number> {
     if (!Number.isInteger(minutes)) throw new InvalidArgumentError("minutes must be an integer");
     if (minutes < 0 || minutes > MAX_IDLE_PAUSE_MINUTES) {
       throw new InvalidArgumentError(`minutes must be 0 (off) to ${MAX_IDLE_PAUSE_MINUTES}`);
     }
     const body = await putJson<AccessResponse>(this.config, `${this.path}/auto-pause`, {
       idleMinutes: minutes,
-    });
+    }, opts);
     return body?.idlePauseMinutes ?? 0;
   }
 
   /** Stop pausing this sandbox when it is idle. Same as `set(0)`. */
-  async off(): Promise<number> {
-    return this.set(0);
+  async off(opts?: RequestOpts): Promise<number> {
+    return this.set(0, opts);
   }
 }

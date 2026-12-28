@@ -322,7 +322,13 @@ func newConnectCmd(a *app) *cobra.Command {
 		Long: `Open an interactive login shell (/bin/bash -i -l) on a PTY through envd, the
 same channel the E2B SDK's sandbox.pty uses; no sshd is needed. The local
 terminal is put in raw mode and resizes follow it. Type Ctrl-] then d to
-detach (the shell keeps running). anona-compute exits with the shell's exit code.`,
+detach (the shell keeps running). anona-compute exits with the shell's exit code.
+
+When stdin is not a terminal (a pipe, a file, an agent or a CI job), the shell
+reads commands from stdin until it ends, so "echo ls | anona-compute connect ID"
+works, and a stdin that stays open but silent waits until the sandbox times
+out. connect says so on stderr. To run one command, use
+"anona-compute exec SANDBOX_ID -- COMMAND".`,
 		Args: exactArgs(1, "SANDBOX_ID"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cl, s, err := a.client()
@@ -338,6 +344,12 @@ detach (the shell keeps running). anona-compute exits with the shell's exit code
 				return fmt.Errorf("sandbox %s is paused; run `anona-compute resume %s` first", id, id)
 			}
 			ec := a.envdClient(s, id, d.EnvdAccessToken, d.EnvdVersion, d.Domain, user)
+			if !a.stdinIsTerminal() {
+				// An agent or CI job with an open, silent stdin would otherwise
+				// wait without a word until the sandbox times out.
+				fmt.Fprintf(a.stderr, "anona-compute: stdin is not a terminal: the shell reads commands from it until it ends. "+
+					"To run one command, use: anona-compute exec %s -- <command>\n", id)
+			}
 			code, err := a.interactive(ec, cwd)
 			if err != nil {
 				return err
@@ -351,6 +363,12 @@ detach (the shell keeps running). anona-compute exits with the shell's exit code
 	c.Flags().StringVarP(&user, "user", "u", "", "user to run the shell as (default: the sandbox's default user)")
 	c.Flags().StringVarP(&cwd, "cwd", "w", "", "working directory")
 	return c
+}
+
+// stdinIsTerminal reports whether stdin is an interactive terminal.
+func (a *app) stdinIsTerminal() bool {
+	f, ok := a.stdin.(*os.File)
+	return ok && term.IsTerminal(int(f.Fd()))
 }
 
 func (a *app) termSize() envd.PTYSize {
@@ -384,7 +402,8 @@ func (a *app) interactive(ec *envd.Client, cwd string) (int, error) {
 	}
 	pid := ev.Start.PID
 
-	if f, ok := a.stdin.(*os.File); ok && term.IsTerminal(int(f.Fd())) {
+	if a.stdinIsTerminal() {
+		f := a.stdin.(*os.File)
 		old, err := term.MakeRaw(int(f.Fd()))
 		if err == nil {
 			defer func() { _ = term.Restore(int(f.Fd()), old) }()
@@ -620,6 +639,17 @@ e2b-desktop SDK. It works on the desktop, agent-desktop and android templates.`,
 			if mode != "live" && mode != "novnc" {
 				return usageErr("--mode must be live or novnc")
 			}
+			if err := refuseBlank(cmd, "vnc"); err != nil {
+				return err
+			}
+			if mode == "novnc" && shot == "" {
+				if viewOnly {
+					return usageErr("--view-only does not work with --mode novnc, whose URL can control the desktop: leave --mode out for a view-only link")
+				}
+				if listen != "" {
+					return usageErr("--vnc cannot be combined with --mode novnc")
+				}
+			}
 			if listen != "" {
 				if err := checkLoopbackAddr("--vnc", "127.0.0.1:5901", vncListenWhy, listen); err != nil {
 					return err
@@ -664,8 +694,12 @@ e2b-desktop SDK. It works on the desktop, agent-desktop and android templates.`,
 			if err := a.checkDesktop(cl, id, "desktop", force); err != nil {
 				return err
 			}
+			scope := "control"
+			if viewOnly {
+				scope = "view"
+			}
 			if listen == "" {
-				tok, err := cl.MintViewerToken(a.ctx, id, api.ViewerTokenRequest{Scope: "control", Channels: []string{"desktop"}, TTLSeconds: 600})
+				tok, err := cl.MintViewerToken(a.ctx, id, api.ViewerTokenRequest{Scope: scope, Channels: []string{"desktop"}, TTLSeconds: 600})
 				if err != nil {
 					return err
 				}
@@ -676,16 +710,12 @@ e2b-desktop SDK. It works on the desktop, agent-desktop and android templates.`,
 				}
 				return nil
 			}
-			scope := "control"
-			if viewOnly {
-				scope = "view"
-			}
 			return a.serveVNC(cl, id, listen, scope)
 		},
 	}
 	c.Flags().StringVar(&listen, "vnc", "", "serve the desktop as VNC on this local address (for example 127.0.0.1:5901)")
 	c.Flags().StringVar(&mode, "mode", "live", "live (Anona relay) or novnc (E2B noVNC URL)")
-	c.Flags().BoolVar(&viewOnly, "view-only", false, "with --vnc: view scope (the sandbox serves a view-only VNC server)")
+	c.Flags().BoolVar(&viewOnly, "view-only", false, "the link or VNC session can watch the desktop but not control it")
 	c.Flags().BoolVar(&force, "force", false, "go ahead even if the sandbox's template has no desktop")
 	c.Flags().StringVar(&shot, "screenshot", "", "save a PNG screenshot of the desktop to this file (starts the desktop if needed)")
 	return c

@@ -48,6 +48,8 @@ type env struct {
 	url    string
 	cfgDir string
 	extra  map[string]string
+	// empty are variables set to "".
+	empty []string
 }
 
 func newEnv(t *testing.T) *env {
@@ -75,6 +77,9 @@ func (e *env) environ() []string {
 		} else {
 			vars[k] = v
 		}
+	}
+	for _, k := range e.empty {
+		vars[k] = ""
 	}
 	var out []string
 	for k, v := range vars {

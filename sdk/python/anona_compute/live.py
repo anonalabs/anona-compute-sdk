@@ -19,6 +19,7 @@ from urllib.parse import quote
 
 from e2b.exceptions import InvalidArgumentException
 
+from anona_compute._guard import TTL_ALIASES, refuses_unknown
 from anona_compute._http import post_json
 
 if TYPE_CHECKING:
@@ -64,6 +65,11 @@ def _validate(scope: str, channels: List[str], ttl: int) -> None:
     if isinstance(ttl, bool) or not isinstance(ttl, int) or not MIN_TTL <= ttl <= MAX_TTL:
         raise InvalidArgumentException(f"ttl must be a whole number of seconds from {MIN_TTL} to {MAX_TTL}")
 
+_VIEW_ONLY = ("readOnly", "read_only", "viewOnly", "view_only")
+_TOKEN_ALIASES = {**TTL_ALIASES, **dict.fromkeys(_VIEW_ONLY, 'use scope="view"')}
+_URL_ALIASES = {**_TOKEN_ALIASES, "channels": "did you mean mode?"}
+_DESKTOP_ALIASES = {**TTL_ALIASES, **dict.fromkeys((*_VIEW_ONLY, "scope"), "use control=False for view only")}
+
 
 class Live:
     """``sandbox.live``: viewer tokens for the live view of one sandbox."""
@@ -75,6 +81,7 @@ class Live:
     def _path(self, suffix: str = "") -> str:
         return f"/v1/sandboxes/{quote(self._sandbox_id, safe='')}/viewer-tokens{suffix}"
 
+    @refuses_unknown(_TOKEN_ALIASES)
     def token(
         self,
         scope: str = "view",
@@ -97,15 +104,18 @@ class Live:
             embed_url=body["embedUrl"],
         )
 
+    @refuses_unknown(_URL_ALIASES)
     def url(self, mode: str = "dom", scope: str = "view", ttl: int = MAX_TTL) -> str:
         """Mint a token for one channel and return its embed URL."""
         return self.token(scope=scope, channels=[mode], ttl=ttl).embed_url
 
+    @refuses_unknown(_DESKTOP_ALIASES)
     def desktop_url(self, control: bool = True, ttl: int = MAX_TTL) -> str:
         """Embed URL for the desktop channel. Control scope by default: the desktop
         channel carries RFB input, which a view token may not send."""
         return self.url(mode="desktop", scope="control" if control else "view", ttl=ttl)
 
+    @refuses_unknown()
     def revoke_all(self) -> None:
         """Close every open viewer of this sandbox and invalidate issued tokens."""
         post_json(self._config, self._path(":revoke-all"))

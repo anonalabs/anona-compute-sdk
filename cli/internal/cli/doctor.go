@@ -118,7 +118,7 @@ func (a *app) doctor() []doctorCheck {
 		skip("api", "auth", "templates")
 		return append(out, a.sshCheck())
 	}
-	f, err := config.Load(path)
+	f, err := a.loadConfig(path)
 	if err != nil {
 		add(doctorCheck{Check: "config", Status: "fail", Detail: fmt.Sprintf("%s: %v", path, err)})
 		skip("api", "auth", "templates")

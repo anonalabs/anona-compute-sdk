@@ -18,6 +18,11 @@ and ``E2B_API_KEY``; this package is optional. It adds:
 - ``PlanLimitError`` and ``RateLimitedError`` (``anona_compute.errors``): a plan
   limit, which waiting does not clear, told apart from a rate limit, which
   ``retry_after`` seconds do.
+- A setting that would be dropped is not dropped silently. An unknown key in
+  ``network`` (on create or update), a network setting on ``fork``, a listing filter
+  outside ``query``, or an unknown keyword of a call that returns a link or a token is
+  refused before any request; any other unknown ``lifecycle`` key or keyword of a sandbox
+  method is ignored with an ``AnonaSettingWarning``.
 
 Environment mapping (only variables the E2B SDK 2.61.0 reads in
 ``e2b/connection_config.py`` are targeted):
@@ -51,6 +56,7 @@ from anona_compute._config import (
     AnonaCredentialError,
     configure,
 )
+from anona_compute._guard import AnonaSettingWarning
 from anona_compute.access import (
     DEFAULT_PREVIEW_TTL,
     MAX_PREVIEW_TTL,
@@ -97,6 +103,7 @@ except PackageNotFoundError:  # imported from a source checkout that was never i
 __all__ = [
     "AnonaConfigWarning",
     "AnonaCredentialError",
+    "AnonaSettingWarning",
     "CapacityWait",
     "DEFAULT_API_URL",
     "DEFAULT_DOMAIN",

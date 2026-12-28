@@ -21,7 +21,7 @@
  */
 import { type ConnectionConfig, InvalidArgumentError } from "e2b";
 
-import { postJson } from "./http.js";
+import { postJson, type RequestOpts } from "./http.js";
 
 /**
  * How long to wait for the answer. The gateway saves the sandbox's state first
@@ -36,7 +36,7 @@ export interface RollbackResult {
   status: string;
 }
 
-export interface RollbackOpts {
+export interface RollbackOpts extends RequestOpts {
   /** Overrides `ROLLBACK_TIMEOUT_MS`. */
   requestTimeoutMs?: number;
 }
@@ -61,7 +61,7 @@ export async function rollback(
     config,
     `/sandboxes/${encodeURIComponent(sandboxId)}/rollback`,
     { snapshotID: snapshotId.trim() },
-    opts?.requestTimeoutMs ?? ROLLBACK_TIMEOUT_MS,
+    { signal: opts?.signal, requestTimeoutMs: opts?.requestTimeoutMs ?? ROLLBACK_TIMEOUT_MS },
   );
   return {
     sandboxId: body?.sandboxID ?? sandboxId,

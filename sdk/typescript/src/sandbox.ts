@@ -4,14 +4,19 @@ import {
   Sandbox as E2BSandbox,
   type SandboxApiOpts,
   type SandboxConnectOpts,
+  type SandboxForkOpts,
+  type SandboxListOpts,
   type SandboxNetworkUpdate,
   type SandboxOpts,
+  type SandboxPauseOpts,
+  type SnapshotListOpts,
 } from "e2b";
 
 import {
   type PreviewLink,
   type PreviewLinkOpts,
   type SandboxAccess,
+  TTL_ALIASES,
   createPreviewLink,
   getAccess,
   rename,
@@ -22,12 +27,14 @@ import { withAnonaAuthError } from "./auth.js";
 import { type CapacityWaitOpts, withCapacityWait } from "./capacity.js";
 import { type ExplicitOpts, anonaDefaults } from "./config.js";
 import { Help, type AskForHelpOpts, type HelpRequest } from "./help.js";
+import { checkConnect, checkCreate, checkFork, checkList, checkListSnapshots, checkPause, E2B_KEYS, requireKnown, CONNECTION_KEYS } from "./guard.js";
+import type { RequestOpts } from "./http.js";
 import { IdlePause } from "./idle.js";
 import { Live } from "./live.js";
 import { type AnonaNetworkUpdate, checkNetworkUpdate, putIngress } from "./network.js";
 import { type RollbackOpts, type RollbackResult, rollback } from "./rollback.js";
 import { Ssh } from "./ssh.js";
-import { withTailscale } from "./tailscale.js";
+import { TAILSCALE_METADATA_KEY, withTailscale } from "./tailscale.js";
 import { wireTimeoutMs, withWireTimeout } from "./timeout.js";
 
 /** `Sandbox.create` options: e2b's, plus the capacity wait and `tailscale`. */
@@ -39,11 +46,14 @@ export type AnonaSandboxOpts = SandboxOpts &
 /** `Sandbox.connect` options: e2b's, plus the capacity wait. */
 export type AnonaSandboxConnectOpts = SandboxConnectOpts & CapacityWaitOpts;
 
-/** `tailscale: true` rides in the create metadata, as `withTailscale` puts it. */
+/** `tailscale: true` rides in the create metadata, as `withTailscale` puts it; `false` takes it out again. */
 function applyTailscale(opts?: AnonaSandboxOpts): AnonaSandboxOpts | undefined {
   if (!opts || opts.tailscale === undefined) return opts;
   const { tailscale: on, ...rest } = opts;
-  return on ? withTailscale(rest) : rest;
+  if (on) return withTailscale(rest);
+  if (rest.metadata?.[TAILSCALE_METADATA_KEY] === undefined) return rest;
+  const { [TAILSCALE_METADATA_KEY]: _, ...metadata } = rest.metadata;
+  return { ...rest, metadata };
 }
 
 type CreateResponse = Awaited<ReturnType<(typeof E2BSandbox)["createSandbox"]>>;
@@ -102,7 +112,8 @@ export class Sandbox extends E2BSandbox {
     template: string,
     opts?: AnonaSandboxOpts,
   ): Promise<InstanceType<S>>;
-  static override create(templateOrOpts?: string | AnonaSandboxOpts, opts?: AnonaSandboxOpts) {
+  static override async create(templateOrOpts?: string | AnonaSandboxOpts, opts?: AnonaSandboxOpts) {
+    checkCreate(typeof templateOrOpts === "string" ? opts : templateOrOpts);
     return typeof templateOrOpts === "string"
       ? super.create(templateOrOpts, applyTailscale(opts))
       : super.create(applyTailscale(templateOrOpts));
@@ -114,15 +125,63 @@ export class Sandbox extends E2BSandbox {
     sandboxId: string,
     opts?: AnonaSandboxConnectOpts,
   ): Promise<InstanceType<S>> {
+    checkConnect(opts);
     return super.connect(sandboxId, opts) as Promise<InstanceType<S>>;
   }
 
   /** Connect to this sandbox, resuming it if paused, with the capacity wait. */
   override async connect(opts?: AnonaSandboxConnectOpts): Promise<this> {
+    checkConnect(opts);
     const wired = withWireTimeout(opts);
     return withAnonaAuthError(this.connectionConfig.domain, () =>
       withCapacityWait("sandbox connect", wired, () => super.connect(wired)),
     );
+  }
+
+  /**
+   * e2b's `fork`. A fork has the settings of the sandbox it copies: `network` or `allowInternetAccess` throws
+   * `InvalidArgumentError` before any request, and any other option it does not take is ignored with a warning.
+   * The instance form comes through here too.
+   */
+  static override async fork<S extends typeof E2BSandbox>(
+    this: S,
+    sandboxId: string,
+    opts?: SandboxForkOpts,
+  ): Promise<Array<InstanceType<S> | Error>> {
+    checkFork(opts);
+    return super.fork(sandboxId, opts) as Promise<Array<InstanceType<S> | Error>>;
+  }
+
+  /** e2b's `pause`; an option it does not take is ignored with a warning. */
+  override async pause(opts?: SandboxPauseOpts): Promise<boolean> {
+    checkPause(opts);
+    return super.pause(opts);
+  }
+
+  static override async pause(sandboxId: string, opts?: SandboxPauseOpts): Promise<boolean> {
+    checkPause(opts);
+    return super.pause(sandboxId, opts);
+  }
+
+  override async betaPause(opts?: SandboxPauseOpts): Promise<boolean> {
+    checkPause(opts);
+    return super.betaPause(opts);
+  }
+
+  /** e2b's `list`; a filter outside `query` throws `InvalidArgumentError`, any other key it does not take warns. */
+  static override list(opts?: SandboxListOpts) {
+    checkList(opts);
+    return super.list(opts);
+  }
+
+  override listSnapshots(opts?: Omit<SnapshotListOpts, "sandboxId">) {
+    checkListSnapshots(opts, E2B_KEYS.SnapshotListOpts.filter((k) => k !== "sandboxId"));
+    return super.listSnapshots(opts);
+  }
+
+  static override listSnapshots(opts?: SnapshotListOpts) {
+    checkListSnapshots(opts);
+    return super.listSnapshots(opts);
   }
 
   /** Set this sandbox's timeout (e2b's `setTimeout`); `-1` means no deadline. */
@@ -212,8 +271,8 @@ export class Sandbox extends E2BSandbox {
     snapshotId: string,
     opts?: ConnectionOpts & RollbackOpts,
   ): Promise<RollbackResult> {
-    const { requestTimeoutMs, ...conn } = opts ?? {};
-    return rollback(new ConnectionConfig(this.resolveOpts(conn)), sandboxId, snapshotId, { requestTimeoutMs });
+    const { requestTimeoutMs, signal, ...conn } = opts ?? {};
+    return rollback(new ConnectionConfig(this.resolveOpts(conn)), sandboxId, snapshotId, { requestTimeoutMs, signal });
   }
 
   /**
@@ -232,18 +291,19 @@ export class Sandbox extends E2BSandbox {
     port: number,
     opts?: ConnectionOpts & PreviewLinkOpts,
   ): Promise<PreviewLink> {
+    requireKnown("createSandboxPreviewLink", opts, ["ttl", ...CONNECTION_KEYS], TTL_ALIASES);
     const { ttl, ...conn } = opts ?? {};
-    return createPreviewLink(new ConnectionConfig(this.resolveOpts(conn)), sandboxId, port, { ttl });
+    return createPreviewLink(new ConnectionConfig(this.resolveOpts(conn)), sandboxId, port, { ttl, signal: conn.signal });
   }
 
   /** End every preview link and every live-view token of this sandbox, within a second. */
-  revokePreviewLinks(): Promise<void> {
-    return revokePreviewLinks(this.connectionConfig, this.sandboxId);
+  revokePreviewLinks(opts?: RequestOpts): Promise<void> {
+    return revokePreviewLinks(this.connectionConfig, this.sandboxId, opts);
   }
 
   /** `revokePreviewLinks` by sandbox ID. */
   static revokeSandboxPreviewLinks(sandboxId: string, opts?: ConnectionOpts): Promise<void> {
-    return revokePreviewLinks(new ConnectionConfig(this.resolveOpts(opts)), sandboxId);
+    return revokePreviewLinks(new ConnectionConfig(this.resolveOpts(opts)), sandboxId, opts);
   }
 
   /**
@@ -254,24 +314,24 @@ export class Sandbox extends E2BSandbox {
    * request, where the stock SDK drops it and sends the rest.
    */
   override async updateNetwork(network: AnonaNetworkUpdate, opts?: Pick<SandboxOpts, "requestTimeoutMs" | "signal">): Promise<void> {
-    if (checkNetworkUpdate(network)) return putIngress(this.connectionConfig, this.sandboxId, network);
+    if (checkNetworkUpdate(network)) return putIngress(this.connectionConfig, this.sandboxId, network, opts);
     return super.updateNetwork(network as SandboxNetworkUpdate, opts);
   }
 
   /** `updateNetwork` by sandbox ID. */
   static override async updateNetwork(sandboxId: string, network: AnonaNetworkUpdate, opts?: SandboxApiOpts): Promise<void> {
-    if (checkNetworkUpdate(network)) return putIngress(new ConnectionConfig(this.resolveOpts(opts)), sandboxId, network);
+    if (checkNetworkUpdate(network)) return putIngress(new ConnectionConfig(this.resolveOpts(opts)), sandboxId, network, opts);
     return super.updateNetwork(sandboxId, network as SandboxNetworkUpdate, opts);
   }
 
   /** This sandbox's sharing settings: `allowPublicTraffic` and the list of `publicPorts`. */
-  getAccess(): Promise<SandboxAccess> {
-    return getAccess(this.connectionConfig, this.sandboxId);
+  getAccess(opts?: RequestOpts): Promise<SandboxAccess> {
+    return getAccess(this.connectionConfig, this.sandboxId, opts);
   }
 
   /** `getAccess` by sandbox ID. */
   static getSandboxAccess(sandboxId: string, opts?: ConnectionOpts): Promise<SandboxAccess> {
-    return getAccess(new ConnectionConfig(this.resolveOpts(opts)), sandboxId);
+    return getAccess(new ConnectionConfig(this.resolveOpts(opts)), sandboxId, opts);
   }
 
   /**
@@ -279,13 +339,13 @@ export class Sandbox extends E2BSandbox {
    * refused with `403` `public_ports_paid_only`. With an API key it also needs the `sandboxes:network`
    * scope, or it is refused with `403` `network_scope_required`. Up to 64 public ports.
    */
-  makePortPublic(port: number): Promise<SandboxAccess> {
-    return setPortPublic(this.connectionConfig, this.sandboxId, port, true);
+  makePortPublic(port: number, opts?: RequestOpts): Promise<SandboxAccess> {
+    return setPortPublic(this.connectionConfig, this.sandboxId, port, true, opts);
   }
 
   /** `makePortPublic` by sandbox ID. */
   static makeSandboxPortPublic(sandboxId: string, port: number, opts?: ConnectionOpts): Promise<SandboxAccess> {
-    return setPortPublic(new ConnectionConfig(this.resolveOpts(opts)), sandboxId, port, true);
+    return setPortPublic(new ConnectionConfig(this.resolveOpts(opts)), sandboxId, port, true, opts);
   }
 
   /**
@@ -293,13 +353,13 @@ export class Sandbox extends E2BSandbox {
    * traffic allowed (the paid-plan default) stays open on every port; check `allowPublicTraffic` in the
    * returned settings.
    */
-  makePortPrivate(port: number): Promise<SandboxAccess> {
-    return setPortPublic(this.connectionConfig, this.sandboxId, port, false);
+  makePortPrivate(port: number, opts?: RequestOpts): Promise<SandboxAccess> {
+    return setPortPublic(this.connectionConfig, this.sandboxId, port, false, opts);
   }
 
   /** `makePortPrivate` by sandbox ID. */
   static makeSandboxPortPrivate(sandboxId: string, port: number, opts?: ConnectionOpts): Promise<SandboxAccess> {
-    return setPortPublic(new ConnectionConfig(this.resolveOpts(opts)), sandboxId, port, false);
+    return setPortPublic(new ConnectionConfig(this.resolveOpts(opts)), sandboxId, port, false, opts);
   }
 
   /**
@@ -307,13 +367,13 @@ export class Sandbox extends E2BSandbox {
    * starting with a letter or digit. `""` removes the name. Resolves to the name stored. The name is
    * the `name` metadata key; the sandbox ID stays the identifier.
    */
-  rename(name: string): Promise<string> {
-    return rename(this.connectionConfig, this.sandboxId, name);
+  rename(name: string, opts?: RequestOpts): Promise<string> {
+    return rename(this.connectionConfig, this.sandboxId, name, opts);
   }
 
   /** `rename` by sandbox ID. */
   static renameSandbox(sandboxId: string, name: string, opts?: ConnectionOpts): Promise<string> {
-    return rename(new ConnectionConfig(this.resolveOpts(opts)), sandboxId, name);
+    return rename(new ConnectionConfig(this.resolveOpts(opts)), sandboxId, name, opts);
   }
 
   /** Resolved connection options (for diagnostics and tests). */

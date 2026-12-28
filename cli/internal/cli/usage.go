@@ -191,6 +191,9 @@ Browser logins of any role may read usage; API keys need the usage:read scope.
 or keys with billing:read. --json prints the API's whole document, with snake_case keys.`,
 		Args: noArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if billing && cmd.Flags().Changed("period") {
+				return usageErr("--period cannot be used with --billing, which shows the current plan and invoices")
+			}
 			if !periodRE.MatchString(period) {
 				return usageErr("--period must be current or YYYY-MM, not %q", period)
 			}

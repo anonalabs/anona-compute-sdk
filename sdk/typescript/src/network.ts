@@ -5,10 +5,11 @@
 // empty policy: it cleared the sandbox's allow and deny lists and left it public, the opposite of what was asked.
 import { type ConnectionConfig, InvalidArgumentError, type SandboxNetworkUpdate } from "e2b";
 
-import { putJson } from "./http.js";
+import { checkNetwork, E2B_KEYS, refuseUnknown } from "./guard.js";
+import { putJson, type RequestOpts } from "./http.js";
 
 /** What the stock SDK sends (SandboxNetworkUpdate). */
-export const E2B_NETWORK_KEYS: readonly string[] = ["allowOut", "denyOut", "dnsServers", "egressProxy", "rules", "allowInternetAccess"];
+export const E2B_NETWORK_KEYS: readonly string[] = E2B_KEYS.SandboxNetworkUpdate;
 /** Anona's ingress settings. An update that holds only these leaves the outbound policy as it is. */
 export const ANONA_NETWORK_KEYS: readonly string[] = ["allowPublicTraffic", "maskRequestHost"];
 
@@ -26,14 +27,12 @@ export function checkNetworkUpdate(network: unknown): network is AnonaIngressUpd
     throw new InvalidArgumentError("network must be an object of network settings");
   }
   const keys = Object.keys(network);
-  const unknown = keys.filter((k) => !E2B_NETWORK_KEYS.includes(k) && !ANONA_NETWORK_KEYS.includes(k)).sort();
-  if (unknown.length > 0) {
-    const known = [...E2B_NETWORK_KEYS, ...ANONA_NETWORK_KEYS].sort().join(", ");
-    throw new InvalidArgumentError(`updateNetwork does not take ${unknown.join(", ")}; nothing was sent. It takes ${known}`);
-  }
+  const known = [...E2B_NETWORK_KEYS, ...ANONA_NETWORK_KEYS];
+  refuseUnknown("updateNetwork", network, known);
+  checkNetwork(network, known);
   const set = (k: string) => (network as Record<string, unknown>)[k] !== undefined && (network as Record<string, unknown>)[k] !== null;
   const ingress = keys.filter((k) => ANONA_NETWORK_KEYS.includes(k) && set(k)).sort();
-  const egress = keys.filter((k) => E2B_NETWORK_KEYS.includes(k)).sort();
+  const egress = keys.filter((k) => E2B_NETWORK_KEYS.includes(k) && set(k)).sort();
   if (ingress.length > 0 && egress.length > 0) {
     throw new InvalidArgumentError(
       `send ${ingress.join(", ")} in its own updateNetwork call, without ${egress.join(", ")}; nothing was sent. ` +
@@ -41,7 +40,9 @@ export function checkNetworkUpdate(network: unknown): network is AnonaIngressUpd
     );
   }
   const n = network as Record<string, unknown>;
-  if (keys.some((k) => ANONA_NETWORK_KEYS.includes(k)) && ingress.length === 0 && egress.length === 0) {
+  // With no known key set, e2b would send an empty update, which clears the outbound policy. That holds
+  // whatever the e2b version: a key we do not list may only have got this far as a warning.
+  if (keys.length > 0 && ingress.length === 0 && egress.length === 0) {
     // Sent on, this would be an empty update, which clears the outbound policy.
     throw new InvalidArgumentError("nothing is set in this update; nothing was sent. To clear the outbound policy on purpose, send an empty update {}");
   }
@@ -51,9 +52,9 @@ export function checkNetworkUpdate(network: unknown): network is AnonaIngressUpd
 }
 
 /** PUT /sandboxes/{sandboxId}/network with Anona's ingress settings alone. */
-export async function putIngress(config: ConnectionConfig, sandboxId: string, network: AnonaIngressUpdate): Promise<void> {
+export async function putIngress(config: ConnectionConfig, sandboxId: string, network: AnonaIngressUpdate, opts?: RequestOpts): Promise<void> {
   const body: Record<string, boolean | string> = {};
   if (typeof network.allowPublicTraffic === "boolean") body.allowPublicTraffic = network.allowPublicTraffic;
   if (typeof network.maskRequestHost === "string") body.maskRequestHost = network.maskRequestHost;
-  await putJson(config, `/sandboxes/${encodeURIComponent(sandboxId)}/network`, body);
+  await putJson(config, `/sandboxes/${encodeURIComponent(sandboxId)}/network`, body, opts);
 }

@@ -76,6 +76,12 @@ class FakeGateway:
                     sid = f"sbx{len(gw.sandboxes) + 1:04d}"
                     gw.sandboxes[sid] = {"templateID": body.get("templateID", "base")}
                     return self._send(201, gw.sandbox_json(sid))
+                if parts[0] == "sandboxes" and len(parts) == 3 and parts[2] == "timeout":
+                    return self._send(204 if parts[1] in gw.sandboxes else 404, None)
+                if parts[0] == "sandboxes" and len(parts) == 3 and parts[2] == "fork":
+                    if parts[1] not in gw.sandboxes:
+                        return self._send(404, {"code": 404, "message": "sandbox not found"})
+                    return self._send(201, [{"sandbox": gw.sandbox_json(parts[1])}])
                 if parts[0] == "sandboxes" and len(parts) == 3 and parts[2] == "snapshots":
                     if parts[1] not in gw.sandboxes:
                         return self._send(404, {"code": 404, "message": "sandbox not found"})

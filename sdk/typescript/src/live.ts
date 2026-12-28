@@ -8,7 +8,9 @@
  */
 import { type ConnectionConfig, InvalidArgumentError } from "e2b";
 
-import { postJson } from "./http.js";
+import { TTL_ALIASES } from "./access.js";
+import { requireKnown } from "./guard.js";
+import { postJson, type RequestOpts } from "./http.js";
 
 export const SCOPES = ["view", "control"] as const;
 export const CHANNELS = ["dom", "pty", "desktop", "thumb"] as const;
@@ -18,7 +20,7 @@ export const MAX_TTL = 600;
 export type ViewerScope = (typeof SCOPES)[number];
 export type ViewerChannel = (typeof CHANNELS)[number];
 
-export interface ViewerTokenOpts {
+export interface ViewerTokenOpts extends RequestOpts {
   scope?: ViewerScope;
   channels?: ViewerChannel[];
   /** Lifetime in seconds, 30 to 600. Default 600. */
@@ -90,6 +92,9 @@ function validate(scope: string, channels: string[], ttl: number): void {
   }
 }
 
+const REQUEST_KEYS = ["signal", "requestTimeoutMs"];
+const ALIASES = { ...TTL_ALIASES, readOnly: "use control: false", viewOnly: "use control: false" };
+
 /** `sandbox.live`: viewer tokens for the live view of one sandbox. */
 export class Live {
   constructor(
@@ -103,6 +108,11 @@ export class Live {
 
   /** Mint a viewer token (default: view-only DOM channel, 600 s). */
   async token(opts: ViewerTokenOpts = {}): Promise<ViewerToken> {
+    requireKnown("live.token", opts, ["scope", "channels", "ttl", ...REQUEST_KEYS], {
+      ...ALIASES,
+      readOnly: 'use scope: "view"',
+      viewOnly: 'use scope: "view"',
+    });
     const scope = opts.scope ?? "view";
     const channels = opts.channels ?? ["dom"];
     const ttl = opts.ttl ?? MAX_TTL;
@@ -111,14 +121,17 @@ export class Live {
       this.conn,
       this.path(),
       { scope, channels, ttlSeconds: ttl },
+      opts,
     );
     if (!body) throw new InvalidArgumentError("gateway returned an empty viewer token response");
     return new ViewerToken(body.token, new Date(body.expiresAt), body.embedUrl);
   }
 
   /** Mint a token for one channel and return its embed URL. */
-  async url(opts: { mode?: ViewerChannel; scope?: ViewerScope; ttl?: number } = {}): Promise<string> {
-    const tok = await this.token({ scope: opts.scope, channels: [opts.mode ?? "dom"], ttl: opts.ttl });
+  async url(opts: { mode?: ViewerChannel; scope?: ViewerScope; ttl?: number } & RequestOpts = {}): Promise<string> {
+    requireKnown("live.url", opts, ["mode", "scope", "ttl", ...REQUEST_KEYS], { ...ALIASES, channels: "did you mean mode?" });
+    const { mode, scope, ttl, ...request } = opts;
+    const tok = await this.token({ ...request, scope, channels: [mode ?? "dom"], ttl });
     return tok.embedUrl;
   }
 
@@ -126,12 +139,15 @@ export class Live {
    * Embed URL for the desktop channel. Control scope by default: the desktop
    * channel carries RFB input, which a view token may not send.
    */
-  async desktopUrl(opts: { control?: boolean; ttl?: number } = {}): Promise<string> {
-    return this.url({ mode: "desktop", scope: opts.control === false ? "view" : "control", ttl: opts.ttl });
+  async desktopUrl(opts: { control?: boolean; ttl?: number } & RequestOpts = {}): Promise<string> {
+    requireKnown("live.desktopUrl", opts, ["control", "ttl", ...REQUEST_KEYS], { ...ALIASES, scope: 'use control: false for view only' });
+    const { control, ...rest } = opts;
+    return this.url({ ...rest, mode: "desktop", scope: control === false ? "view" : "control" });
   }
 
   /** Close every open viewer of this sandbox and invalidate issued tokens. */
-  async revokeAll(): Promise<void> {
-    await postJson(this.conn, this.path(":revoke-all"));
+  async revokeAll(opts?: RequestOpts): Promise<void> {
+    requireKnown("live.revokeAll", opts, REQUEST_KEYS);
+    await postJson(this.conn, this.path(":revoke-all"), undefined, opts);
   }
 }

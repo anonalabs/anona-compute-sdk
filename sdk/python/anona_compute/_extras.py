@@ -8,6 +8,7 @@ from typing import Unpack
 import e2b
 from e2b.connection_config import ApiParams, ConnectionConfig
 
+from anona_compute._guard import refuses_unknown
 from anona_compute.help import DEFAULT_TIMEOUT, Help, HelpRequest
 from anona_compute.rollback import ROLLBACK_TIMEOUT, RollbackResult, rollback as _rollback
 
@@ -18,6 +19,7 @@ class HelpRollbackMixin(e2b.Sandbox):
         """Help requests from outside: ``request()``, ``get()``, ``done()``, ``ask()``."""
         return Help(self.sandbox_id, self.connection_config)
 
+    @refuses_unknown(dict.fromkeys(("timeoutSeconds", "timeout_seconds"), "did you mean timeout?"))
     def ask_for_help(
         self, reason: str, message: str | None = None, wait: bool = True, timeout: float = DEFAULT_TIMEOUT
     ) -> HelpRequest:

@@ -47,6 +47,15 @@ type Error struct {
 // newError is the Error for a non-success response whose body is data.
 func newError(resp *http.Response, data []byte) *Error {
 	e := &Error{Status: resp.StatusCode}
+	if host := crossHostRedirect(resp); host != "" {
+		// The client stops at a redirect to another host so the credential is
+		// not sent there (sameHostRedirects); say so instead of "Found".
+		e.Status = resp.StatusCode
+		e.Message = "the API answered with a redirect to " + host + ", a different host. anona-compute does not follow it, " +
+			"so nothing was sent there. Check the API URL (--api-url, ANONA_COMPUTE_API_URL, or the profile's api_url)"
+		e.RequestID = resp.Header.Get("X-Request-Id")
+		return e
+	}
 	if json.Unmarshal(data, e) != nil || e.Message == "" {
 		e.Message = strings.TrimSpace(string(data))
 		if len(e.Message) > 300 {
@@ -65,6 +74,24 @@ func newError(resp *http.Response, data []byte) *Error {
 		}
 	}
 	return e
+}
+
+// crossHostRedirect returns the scheme and host a 3xx response points at when
+// that is not the host the request went to, or "". Only scheme and host are
+// returned: the rest of a Location can carry anything.
+func crossHostRedirect(resp *http.Response) string {
+	if resp.StatusCode < 300 || resp.StatusCode > 399 || resp.Request == nil || resp.Request.URL == nil {
+		return ""
+	}
+	loc, err := resp.Location()
+	if err != nil || loc.Host == "" {
+		return ""
+	}
+	from := resp.Request.URL
+	if strings.EqualFold(loc.Scheme, from.Scheme) && strings.EqualFold(loc.Host, from.Host) {
+		return ""
+	}
+	return loc.Scheme + "://" + loc.Host
 }
 
 func (e *Error) Error() string {

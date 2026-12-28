@@ -22,16 +22,17 @@ except ImportError as e:  # pragma: no cover - exercised only without the extra
 from e2b.connection_config import ApiParams
 
 from anona_compute._extras import HelpRollbackMixin
+from anona_compute._guard import TTL_ALIASES, SettingsGuardMixin, guard_instance_methods, refuses_unknown
 from anona_compute.access import AccessMixin
 from anona_compute._wait import CapacityWaitMixin
 from anona_compute.idle import IdlePause
 from anona_compute.live import MAX_TTL, Live
 from anona_compute.sandbox import _with_metadata, anona_defaults, size_metadata
 from anona_compute.ssh import Ssh
-from anona_compute.tailscale import tailscale_metadata
+from anona_compute.tailscale import tailscale_metadata, without_tailscale
 
 
-class Sandbox(e2b_desktop.Sandbox, CapacityWaitMixin, HelpRollbackMixin, AccessMixin):
+class Sandbox(e2b_desktop.Sandbox, SettingsGuardMixin, CapacityWaitMixin, HelpRollbackMixin, AccessMixin):
     """``e2b_desktop.Sandbox`` with ``live``, ``ssh``, ``idle_pause``, ``live_url()``, ``help`` /
     ``ask_for_help``, ``rollback``, preview links, public ports, ``rename`` and ``create(size=, tailscale=)``, as on ``anona_compute.Sandbox``.
 
@@ -53,7 +54,7 @@ class Sandbox(e2b_desktop.Sandbox, CapacityWaitMixin, HelpRollbackMixin, AccessM
         template: str | None = None,
         *args: Any,
         size: str | None = None,
-        tailscale: bool = False,
+        tailscale: bool | None = None,
         **kwargs: Any,
     ) -> Self:
         """``e2b_desktop.Sandbox.create`` plus ``size`` and ``tailscale``, as on ``anona_compute.Sandbox.create``."""
@@ -62,6 +63,8 @@ class Sandbox(e2b_desktop.Sandbox, CapacityWaitMixin, HelpRollbackMixin, AccessM
             args, kwargs = _with_metadata(args, kwargs, lambda md: size_metadata(size, md), pos=4)
         if tailscale:
             args, kwargs = _with_metadata(args, kwargs, tailscale_metadata, pos=4)
+        elif tailscale is not None:
+            args, kwargs = _with_metadata(args, kwargs, without_tailscale, pos=4)
         return super().create(template, *args, **kwargs)
 
     @property
@@ -77,7 +80,11 @@ class Sandbox(e2b_desktop.Sandbox, CapacityWaitMixin, HelpRollbackMixin, AccessM
         """Idle pause: ``get()``, ``set(minutes)``, ``off()``, as on ``anona_compute.Sandbox``."""
         return IdlePause(self.sandbox_id, self.connection_config)
 
+    @refuses_unknown({**TTL_ALIASES, **dict.fromkeys(("readOnly", "read_only", "scope"), "use control=False for view only")})
     def live_url(self, control: bool = True, ttl: int = MAX_TTL) -> str:
         """Embed URL for the desktop channel (control scope by default: the
         desktop channel carries RFB input, which a view token may not send)."""
         return self.live.desktop_url(control=control, ttl=ttl)
+
+
+guard_instance_methods(Sandbox)

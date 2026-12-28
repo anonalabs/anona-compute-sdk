@@ -3,6 +3,12 @@ same channel the E2B SDK's sandbox.pty uses; no sshd is needed. The local
 terminal is put in raw mode and resizes follow it. Type Ctrl-] then d to
 detach (the shell keeps running). anona-compute exits with the shell's exit code.
 
+When stdin is not a terminal (a pipe, a file, an agent or a CI job), the shell
+reads commands from stdin until it ends, so "echo ls | anona-compute connect ID"
+works, and a stdin that stays open but silent waits until the sandbox times
+out. connect says so on stderr. To run one command, use
+"anona-compute exec SANDBOX_ID -- COMMAND".
+
 Usage:
   anona-compute connect SANDBOX_ID [flags]
 

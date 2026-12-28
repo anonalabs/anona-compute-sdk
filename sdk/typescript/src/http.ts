@@ -1,6 +1,8 @@
 import {
+  ApiClient,
   AuthenticationError,
   type ConnectionConfig,
+  type ConnectionOpts,
   InvalidArgumentError,
   NotFoundError,
   RateLimitError,
@@ -44,54 +46,68 @@ function plainError(status: number, msg: string): Error {
   return new SandboxError(msg);
 }
 
+/** The per-call options of e2b's methods that an Anona call honours. */
+export type RequestOpts = Pick<ConnectionOpts, "signal" | "requestTimeoutMs">;
+
+/**
+ * `fetch` through the connection's `proxy`, as e2b's own calls use it: e2b's API client, which makes the
+ * proxying transport. Retries are off, as for a direct call.
+ */
+async function viaProxy(config: ConnectionConfig, method: string, path: string, init: { body?: unknown; signal: AbortSignal }): Promise<Response> {
+  const client = new ApiClient({ ...config, retries: 0 } as ConnectionConfig, { requireApiKey: false });
+  let answer: Response | undefined;
+  client.api.use({
+    onResponse: ({ response }: { response: Response }) => {
+      answer = response.clone();
+      return undefined;
+    },
+  });
+  const send = (client.api as unknown as Record<string, (path: string, init: object) => Promise<unknown>>)[method]!;
+  await send(path, { ...init, parseAs: "stream" });
+  return answer!;
+}
+
 async function request<T>(
   config: ConnectionConfig,
   method: string,
   path: string,
   body?: unknown,
-  timeoutMs?: number,
+  opts?: RequestOpts,
 ): Promise<T | undefined> {
-  const headers: Record<string, string> = { ...config.headers };
-  if (config.apiKey) headers["X-API-Key"] = config.apiKey;
-  if (body !== undefined) headers["Content-Type"] = "application/json";
-  const res = await fetch(config.apiUrl.replace(/\/+$/, "") + path, {
-    method,
-    headers,
-    body: body === undefined ? undefined : JSON.stringify(body),
-    signal: AbortSignal.timeout(timeoutMs || config.requestTimeoutMs || 60_000),
-  });
+  const timeout = AbortSignal.timeout(opts?.requestTimeoutMs || config.requestTimeoutMs || 60_000);
+  const signal = opts?.signal ? AbortSignal.any([opts.signal, timeout]) : timeout;
+  signal.throwIfAborted();
+  let res: Response;
+  if (config.proxy) {
+    res = await viaProxy(config, method, path, { body, signal });
+  } else {
+    const headers: Record<string, string> = { ...config.headers };
+    if (config.apiKey) headers["X-API-Key"] = config.apiKey;
+    if (body !== undefined) headers["Content-Type"] = "application/json";
+    res = await fetch(config.apiUrl.replace(/\/+$/, "") + path, {
+      method,
+      headers,
+      body: body === undefined ? undefined : JSON.stringify(body),
+      signal,
+    });
+  }
   if (!res.ok) throw await toError(res);
   if (res.status === 204) return undefined;
   const text = await res.text();
   return text ? (JSON.parse(text) as T) : undefined;
 }
 
-/**
- * POST to `<apiUrl><path>` with the sandbox's API key and return the JSON body.
- * `timeoutMs` replaces the connection's request timeout for this call.
- */
-export async function postJson<T>(
-  config: ConnectionConfig,
-  path: string,
-  body?: unknown,
-  timeoutMs?: number,
-): Promise<T | undefined> {
-  return request<T>(config, "POST", path, body, timeoutMs);
+/** POST to `<apiUrl><path>` with the sandbox's API key and return the JSON body. */
+export async function postJson<T>(config: ConnectionConfig, path: string, body?: unknown, opts?: RequestOpts): Promise<T | undefined> {
+  return request<T>(config, "POST", path, body, opts);
 }
 
 /** PUT to `<apiUrl><path>` with the sandbox's API key and return the JSON body. */
-export async function putJson<T>(
-  config: ConnectionConfig,
-  path: string,
-  body?: unknown,
-): Promise<T | undefined> {
-  return request<T>(config, "PUT", path, body);
+export async function putJson<T>(config: ConnectionConfig, path: string, body?: unknown, opts?: RequestOpts): Promise<T | undefined> {
+  return request<T>(config, "PUT", path, body, opts);
 }
 
-/**
- * GET `<apiUrl><path>` with the sandbox's API key and return the JSON body.
- * `timeoutMs` replaces the connection's request timeout for this call.
- */
-export async function getJson<T>(config: ConnectionConfig, path: string, timeoutMs?: number): Promise<T | undefined> {
-  return request<T>(config, "GET", path, undefined, timeoutMs);
+/** GET `<apiUrl><path>` with the sandbox's API key and return the JSON body. */
+export async function getJson<T>(config: ConnectionConfig, path: string, opts?: RequestOpts): Promise<T | undefined> {
+  return request<T>(config, "GET", path, undefined, opts);
 }

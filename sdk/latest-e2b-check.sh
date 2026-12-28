@@ -54,9 +54,10 @@ typescript_check() {
   tmp="$(mktemp -d)"
   trap 'rm -rf "$tmp"' RETURN
   # A copy, so the committed lockfile and the pinned run are untouched. The layout
-  # is kept because tsconfig.json extends ../../tsconfig.base.json.
+  # is kept because tsconfig.json extends ../../tsconfig.base.json, and the tests read
+  # the cases shared with the Python SDK and the CLI from sdk/testdata.
   mkdir -p "$tmp/sdk"
-  tar -C "$root/sdk" --exclude node_modules --exclude dist -cf - typescript | tar -C "$tmp/sdk" -xf -
+  tar -C "$root/sdk" --exclude node_modules --exclude dist -cf - typescript testdata | tar -C "$tmp/sdk" -xf -
   cp "$root/tsconfig.base.json" "$tmp/"
   cd "$tmp/sdk/typescript"
   local range

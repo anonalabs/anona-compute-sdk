@@ -35,23 +35,42 @@ combined with the other flags.
 An update reads the policy before and after it, and prints a warning on stderr
 naming any allow-out, deny-out or rule entries it removed. Entries the platform
 keeps on its own, such as its DNS resolvers, are not named. The warning does
-not change stdout, --json or the exit code.
+not change stdout, --json or the exit code. An update that holds only
+allowPublicTraffic and maskRequestHost removes nothing, so it has no such
+warning.
 
 Opening the network wider than it is now (internet on, a new allowed host, a
 dropped deny entry) needs an API key with the sandboxes:network scope, or a
 dashboard login; narrowing needs only access to the sandbox. A team that has
-made its network settings a ceiling also refuses a policy past them.`,
+made its network settings a ceiling also refuses a policy past them.
+
+On a running sandbox public access can be turned off ("allowPublicTraffic":
+false) but not on, and maskRequestHost is fixed at create. Ports made public
+one by one, and connections already open, stay. A --network-file holding only
+allowPublicTraffic and maskRequestHost changes nothing the sandbox may reach.`,
 		Args: exactArgs(1, "SANDBOX_ID"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			id := args[0]
-			if internet && noInternet {
-				return usageErr("--internet and --no-internet exclude each other")
+			if err := refuseBlank(cmd, "network-file"); err != nil {
+				return err
 			}
-			change := internet || noInternet || len(allowOut) > 0 || len(denyOut) > 0 || networkFile != ""
+			// What was asked for, not the bools' values: --internet=false
+			// must turn the internet off, not count as absent.
+			var online *bool
+			switch f := cmd.Flags(); {
+			case f.Changed("internet") && f.Changed("no-internet"):
+				return usageErr("--internet and --no-internet are contradictory: give one")
+			case f.Changed("internet"):
+				online = &internet
+			case f.Changed("no-internet"):
+				v := !noInternet
+				online = &v
+			}
+			change := online != nil || len(allowOut) > 0 || len(denyOut) > 0 || networkFile != ""
 			var body json.RawMessage
 			if change {
 				var err error
-				if body, err = buildNetworkUpdate(networkFile, internet, noInternet, allowOut, denyOut); err != nil {
+				if body, err = buildNetworkUpdate(networkFile, online, allowOut, denyOut); err != nil {
 					return err
 				}
 			}
@@ -71,6 +90,15 @@ made its network settings a ceiling also refuses a policy past them.`,
 				printNetwork(a, n)
 				return nil
 			}
+			if ingressOnlyNetwork(body) {
+				// Only public access or the request-host setting: the API leaves the
+				// outbound policy as it is, so there is nothing removed to warn about.
+				ws, err := cl.UpdateNetwork(a.ctx, id, body)
+				if err != nil {
+					return explainNetworkError(err)
+				}
+				return a.reportNetworkUpdate(id, ws)
+			}
 			before, beforeErr := cl.Network(a.ctx, id)
 			if beforeErr != nil {
 				fmt.Fprintln(a.stderr, "anona-compute: warning: this replaces the sandbox's whole network policy; settings you do not pass are removed")
@@ -82,18 +110,7 @@ made its network settings a ceiling also refuses a policy past them.`,
 			if beforeErr == nil {
 				a.warnNetworkDrops(cl, id, before, body)
 			}
-			for _, w := range ws {
-				fmt.Fprintf(a.stderr, "anona-compute: warning: %s\n", w)
-			}
-			if a.json() {
-				if ws == nil {
-					ws = []string{}
-				}
-				a.emit(map[string]any{"sandbox_id": id, "status": "updated", "warnings": ws})
-				return nil
-			}
-			a.printf("network policy of %s updated\n", id)
-			return nil
+			return a.reportNetworkUpdate(id, ws)
 		},
 	}
 	f := c.Flags()
@@ -105,12 +122,46 @@ made its network settings a ceiling also refuses a policy past them.`,
 	return c
 }
 
+// reportNetworkUpdate prints the API's warnings on stderr and the result.
+func (a *app) reportNetworkUpdate(id string, ws []string) error {
+	for _, w := range ws {
+		fmt.Fprintf(a.stderr, "anona-compute: warning: %s\n", w)
+	}
+	if a.json() {
+		if ws == nil {
+			ws = []string{}
+		}
+		a.emit(map[string]any{"sandbox_id": id, "status": "updated", "warnings": ws})
+		return nil
+	}
+	a.printf("network policy of %s updated\n", id)
+	return nil
+}
+
+// ingressOnlyNetwork reports whether body holds only allowPublicTraffic and
+// maskRequestHost (either spelling), which the API takes as no change to the
+// outbound policy. {} is a full replacement.
+func ingressOnlyNetwork(body json.RawMessage) bool {
+	var m map[string]json.RawMessage
+	if json.Unmarshal(body, &m) != nil || len(m) == 0 {
+		return false
+	}
+	for k := range m {
+		switch k {
+		case "allowPublicTraffic", "allow_public_traffic", "maskRequestHost", "mask_request_host":
+		default:
+			return false
+		}
+	}
+	return true
+}
+
 // buildNetworkUpdate is the flat body of a network update. --network-file is
 // read and checked exactly as create's is (buildNetwork); the flags build the
 // keys the API reads.
-func buildNetworkUpdate(file string, internet, noInternet bool, allowOut, denyOut []string) (json.RawMessage, error) {
+func buildNetworkUpdate(file string, internet *bool, allowOut, denyOut []string) (json.RawMessage, error) {
 	if file != "" {
-		if internet || noInternet || len(denyOut) > 0 || len(allowOut) > 0 {
+		if internet != nil || len(denyOut) > 0 || len(allowOut) > 0 {
 			return nil, usageErr("--network-file replaces the whole network document; do not combine it with --internet, --no-internet, --allow-out or --deny-out")
 		}
 		return buildNetwork(file, allowOut, nil)
@@ -119,22 +170,17 @@ func buildNetworkUpdate(file string, internet, noInternet bool, allowOut, denyOu
 		Internet *bool    `json:"allow_internet_access,omitempty"`
 		AllowOut []string `json:"allowOut,omitempty"`
 		DenyOut  []string `json:"denyOut,omitempty"`
-	}{AllowOut: allowOut, DenyOut: denyOut}
-	switch {
-	case internet:
-		t := true
-		doc.Internet = &t
-	case noInternet:
-		f := false
-		doc.Internet = &f
-	}
+	}{Internet: internet, AllowOut: allowOut, DenyOut: denyOut}
 	b, err := json.Marshal(doc)
 	return json.RawMessage(b), err
 }
 
-// explainNetworkError adds a plain-words reading to the two 403s an update can
+// explainNetworkError adds a plain-words reading to the refusals an update can
 // get; the gateway's own message stays first.
 func explainNetworkError(err error) error {
+	if api.CodeOf(err) == "network_setting_fixed" {
+		return fmt.Errorf("%w\nLeave allowPublicTraffic and maskRequestHost out of the --network-file to change only what the sandbox may reach.", err)
+	}
 	if api.StatusOf(err) != 403 {
 		return err
 	}

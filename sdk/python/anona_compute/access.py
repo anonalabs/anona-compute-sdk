@@ -32,6 +32,7 @@ from e2b.sandbox.sandbox_api import SandboxNetworkUpdate
 from e2b.sandbox.utils import class_method_variant
 
 from anona_compute.network import check_network_update, needs_anona_body, put_network
+from anona_compute._guard import CONNECTION_KEYS, TTL_ALIASES, refuses_unknown
 from anona_compute._http import get_json, post_json, put_json
 
 #: Default lifetime of a preview link, in seconds.
@@ -172,6 +173,7 @@ class AccessMixin(e2b.Sandbox):
             return
         e2b.Sandbox._cls_update_network(sandbox_id=sandbox_id, network=network, **cls._resolve_api_params(**opts))
 
+    @refuses_unknown(TTL_ALIASES)
     def create_preview_link(self, port: int, ttl: int = DEFAULT_PREVIEW_TTL) -> PreviewLink:
         """A signed link that lets anyone open ``port`` of this sandbox for ``ttl`` seconds (60 to 86400,
         default 3600), on every plan.
@@ -182,6 +184,7 @@ class AccessMixin(e2b.Sandbox):
         return create_preview_link(self.connection_config, self.sandbox_id, port, ttl)
 
     @classmethod
+    @refuses_unknown(TTL_ALIASES, also=CONNECTION_KEYS | {"logger"})
     def create_sandbox_preview_link(
         cls, sandbox_id: str, port: int, ttl: int = DEFAULT_PREVIEW_TTL, **opts: Unpack[ApiParams]
     ) -> PreviewLink:
