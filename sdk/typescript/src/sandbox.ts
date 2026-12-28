@@ -27,7 +27,7 @@ import { withAnonaAuthError } from "./auth.js";
 import { type CapacityWaitOpts, withCapacityWait } from "./capacity.js";
 import { type ExplicitOpts, anonaDefaults } from "./config.js";
 import { Help, type AskForHelpOpts, type HelpRequest } from "./help.js";
-import { checkConnect, checkCreate, checkFork, checkList, checkListSnapshots, checkPause, E2B_KEYS, requireKnown, CONNECTION_KEYS } from "./guard.js";
+import { checkConnect, checkCreate, checkFork, checkKill, checkList, checkListSnapshots, checkPause, checkSetTimeout, E2B_KEYS, requireKnown, CONNECTION_KEYS } from "./guard.js";
 import type { RequestOpts } from "./http.js";
 import { IdlePause } from "./idle.js";
 import { Live } from "./live.js";
@@ -102,7 +102,8 @@ export class Sandbox extends E2BSandbox {
   }
 
   /**
-   * Create a sandbox (e2b's `Sandbox.create`). While the fleet is full the
+   * Create a sandbox (e2b's `Sandbox.create`). An unknown key of `network` or `lifecycle`, or a misspelled
+   * `lifecycle`, throws `InvalidArgumentError` before any request (see the README for untested e2b versions). While the fleet is full the
    * create waits and tries again, for up to `waitForCapacityMs`, calling
    * `onCapacityWait` before each wait; `signal` cancels the wait.
    */
@@ -168,6 +169,18 @@ export class Sandbox extends E2BSandbox {
     return super.betaPause(opts);
   }
 
+  /** e2b's `kill`; an option it does not take throws `InvalidArgumentError`, a misspelled connection option warns. */
+  override async kill(opts?: Pick<SandboxOpts, "requestTimeoutMs" | "signal">): Promise<boolean> {
+    checkKill(opts);
+    return super.kill(opts);
+  }
+
+  static override async kill(sandboxId: string, opts?: SandboxApiOpts): Promise<boolean> {
+    // e2b's create kills a sandbox of a too old template with the create's resolved options.
+    if (!(opts as Record<symbol, unknown> | undefined)?.[FILLED]) checkKill(opts);
+    return super.kill(sandboxId, opts);
+  }
+
   /** e2b's `list`; a filter outside `query` throws `InvalidArgumentError`, any other key it does not take warns. */
   static override list(opts?: SandboxListOpts) {
     checkList(opts);
@@ -184,13 +197,18 @@ export class Sandbox extends E2BSandbox {
     return super.listSnapshots(opts);
   }
 
-  /** Set this sandbox's timeout (e2b's `setTimeout`); `-1` means no deadline. */
+  /**
+   * Set this sandbox's timeout (e2b's `setTimeout`); `-1` means no deadline. An option it does not take throws
+   * `InvalidArgumentError`, a misspelled connection option warns.
+   */
   override async setTimeout(timeoutMs: number, opts?: Pick<SandboxOpts, "requestTimeoutMs" | "signal">): Promise<void> {
+    checkSetTimeout(opts);
     return super.setTimeout(wireTimeoutMs(timeoutMs), opts);
   }
 
   /** Set a sandbox's timeout (e2b's `Sandbox.setTimeout`); `-1` means no deadline. */
   static override async setTimeout(sandboxId: string, timeoutMs: number, opts?: SandboxApiOpts): Promise<void> {
+    checkSetTimeout(opts);
     return super.setTimeout(sandboxId, wireTimeoutMs(timeoutMs), opts);
   }
 

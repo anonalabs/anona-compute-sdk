@@ -20,9 +20,10 @@ and ``E2B_API_KEY``; this package is optional. It adds:
   ``retry_after`` seconds do.
 - A setting that would be dropped is not dropped silently. An unknown key in
   ``network`` (on create or update), a network setting on ``fork``, a listing filter
-  outside ``query``, or an unknown keyword of a call that returns a link or a token is
-  refused before any request; any other unknown ``lifecycle`` key or keyword of a sandbox
-  method is ignored with an ``AnonaSettingWarning``.
+  outside ``query``, an unknown ``lifecycle`` key, an unknown keyword of ``kill`` or
+  ``set_timeout``, or of a call that returns a link or a token is refused before any
+  request; any other unknown keyword of a sandbox method is ignored with an
+  ``AnonaSettingWarning``.
 
 Environment mapping (only variables the E2B SDK 2.61.0 reads in
 ``e2b/connection_config.py`` are targeted):

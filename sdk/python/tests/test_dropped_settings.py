@@ -79,16 +79,29 @@ def test_create_refuses_unknown_network_keys(gateway, create, network, match):
     refused(gateway, lambda: create(network=network), match)
 
 
+@pytest.mark.parametrize("types", ["installed", "missing"])
+def test_create_refuses_lifecycle_with_nothing_known_set(gateway, create, monkeypatch, types):
+    if types == "missing":
+        monkeypatch.setattr(_guard, "typed_keys", lambda *names: None)
+    refused(gateway, lambda: create(lifecycle={"on_timout": "pause"}), "on_timout")
+    refused(gateway, lambda: create(lifecycle={"on_timout": "pause", "on_timeout": None}), "on_timout")
+    refused(gateway, lambda: create(lifecycle={"on_timeout": {"actoin": "pause"}}), "lifecycle.on_timeout.*actoin")
+    create(lifecycle={"on_timeout": {"action": "pause"}, "auto_resume": None})
+    assert gateway.requests[-1][3]["autoPause"] is True
+
+
 @pytest.mark.parametrize(
     "lifecycle, match",
     [
         ({"on_timeout": "pause", "onTimeout": "pause"}, "did you mean on_timeout"),
+        ({"on_timout": "pause"}, "did you mean on_timeout"),
         ({"on_timeout": "pause", "autoResume": True}, "did you mean auto_resume"),
         ({"on_timeout": {"action": "pause", "Mode": "memory"}}, "lifecycle.on_timeout does not take Mode"),
+        ({"on_timeout": {"actoin": "pause"}}, "did you mean action"),
     ],
 )
-def test_create_warns_about_unknown_lifecycle_keys(gateway, create, lifecycle, match):
-    warned(gateway, lambda: create(lifecycle=lifecycle), match)
+def test_create_refuses_unknown_lifecycle_keys(gateway, create, lifecycle, match):
+    refused(gateway, lambda: create(lifecycle=lifecycle), match)
 
 
 def test_create_sends_what_e2b_knows(gateway, create):
@@ -119,12 +132,10 @@ def test_class_forms_raise_type_error_as_stock_does(gateway, sandbox):
 @pytest.mark.parametrize(
     "name, args, kwargs",
     [
-        ("set_timeout", (60,), {"on_timeout": "pause"}),
-        ("kill", (), {"keep_snapshot": True}),
         ("pause", (), {"memory": False}),
         ("beta_pause", (), {"Mode": "memory"}),
         ("fork", (), {"envs": {"a": "b"}}),
-        ("connect", (), {"timeout_ms": 5}),
+        ("connect", (), {"idle_ms": 5}),
         ("get_info", (), {"timeout": 1}),
         ("get_metrics", (), {"since": 1}),
         ("create_snapshot", (), {"nmae": "a"}),
@@ -133,6 +144,37 @@ def test_class_forms_raise_type_error_as_stock_does(gateway, sandbox):
 )
 def test_instance_methods_warn_about_unknown_keywords(gateway, sandbox, name, args, kwargs):
     warned(gateway, lambda: getattr(sandbox, name)(*args, **kwargs), re.escape(next(iter(kwargs))))
+
+
+@pytest.mark.parametrize(
+    "name, args, kwargs, match",
+    [
+        ("kill", (), {"keep_snapshot": True}, "create_snapshot"),
+        ("kill", (), {"keep_snapshott": True}, "create_snapshot"),
+        ("kill", (), {"pause": True}, "kill.. does not take pause"),
+        ("set_timeout", (300,), {"on_timeout": "pause"}, "lifecycle"),
+        ("set_timeout", (300,), {"on_timout": "pause"}, "lifecycle"),
+        ("set_timeout", (300,), {"on_timeout": {"actoin": "pause"}}, "lifecycle"),
+        ("set_timeout", (300,), {"auto_pause": True}, "lifecycle"),
+    ],
+)
+def test_kill_and_set_timeout_refuse_unknown_keywords(gateway, sandbox, name, args, kwargs, match):
+    refused(gateway, lambda: getattr(sandbox, name)(*args, **kwargs), match, TypeError)
+    refused(gateway, lambda: getattr(anona_compute.Sandbox, name)(sandbox, *args, **kwargs), match, TypeError)
+    opts = {"api_url": gateway.url, "api_key": API_KEY}
+    refused(gateway, lambda: getattr(anona_compute.Sandbox, name)(sandbox.sandbox_id, *args, **kwargs, **opts),
+            "unexpected keyword", TypeError)
+
+
+@pytest.mark.parametrize("name, args", [("kill", ()), ("set_timeout", (300,))])
+def test_kill_and_set_timeout_only_warn_about_a_misspelled_connection_option(gateway, sandbox, name, args):
+    warned(gateway, lambda: getattr(sandbox, name)(*args, request_timeot=5), "did you mean request_timeout")
+
+
+@pytest.mark.parametrize("key", ["timeout_ms", "timeot", "timeouts"])
+def test_connect_refuses_a_misspelled_timeout(gateway, sandbox, key):
+    # Dropped, the sandbox would get the default deadline and could be deleted early.
+    refused(gateway, lambda: sandbox.connect(**{key: 600}), "did you mean timeout", TypeError)
 
 
 def test_list_snapshots_instance_warns(gateway, sandbox):
@@ -180,7 +222,7 @@ def test_instance_methods_still_take_their_own_and_connection_options(gateway, s
     sandbox.fork(count=1, timeout=60)
     sandbox.create_snapshot(name="a", request_timeout=5)
     sandbox.list_snapshots(limit=1).next_items()
-    warned(gateway, lambda: anona_compute.Sandbox.set_timeout(sandbox, 60, nope=1), "nope")
+    refused(gateway, lambda: anona_compute.Sandbox.set_timeout(sandbox, 60, nope=1), "nope", TypeError)
 
 
 def test_every_e2b_instance_method_taking_options_is_guarded():

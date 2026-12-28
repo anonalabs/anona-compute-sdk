@@ -125,8 +125,8 @@ class Sandbox(SettingsGuardMixin, CapacityWaitMixin, HelpRollbackMixin, AccessMi
         the create is refused); ``anona_compute.tailscale_status`` reads the membership. Not with a
         snapshot. ``tailscale=False`` also takes the request out of ``metadata`` (copied from another sandbox, say).
 
-        A key of ``network`` that E2B would not send raises ``InvalidArgumentException`` before any
-        request; one of ``lifecycle`` is ignored with an ``AnonaSettingWarning``.
+        A key of ``network`` or ``lifecycle`` that E2B would not send raises ``InvalidArgumentException``
+        before any request.
 
         When the fleet is full the API answers ``503`` with ``Should-Retry:
         true`` and ``Retry-After`` while a host starts. The create then waits

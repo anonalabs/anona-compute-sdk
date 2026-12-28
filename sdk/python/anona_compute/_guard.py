@@ -4,9 +4,10 @@ The stock SDK rebuilds ``network`` and ``lifecycle`` from the keys it knows, and
 instance methods copy only the connection options out of ``**opts``. A misspelled
 ``deny_out`` or ``sandbox.fork(network=...)`` therefore succeeds with the setting
 missing. Where that changes who can reach the sandbox or what it can reach (the
-network settings), which sandboxes a listing returns (its filters), or what a link or
-token grants, the call is refused before any request; anything else is ignored
-with an ``AnonaSettingWarning``, once per key. A key set to ``None`` asks for nothing.
+network settings), whether it is paused or deleted (``lifecycle``, and the options of
+``kill`` and ``set_timeout``), which sandboxes a listing returns (its filters), or what
+a link or token grants, the call is refused before any request; anything else is
+ignored with an ``AnonaSettingWarning``, once per key. A key set to ``None`` asks for nothing.
 The known keys are read from the installed E2B SDK's own types and signatures, so a
 setting a newer E2B adds is not refused here.
 """
@@ -117,6 +118,16 @@ _CREATE_NETWORK_KEYS = frozenset(
 )
 
 
+def _refuse_nothing_sent(where: str, value: Mapping[str, Any], sent: Collection[str]) -> None:
+    """Refuse settings of which none would be sent."""
+    unknown = [k for k, v in value.items() if k not in sent and v is not None]
+    if unknown and not any(value.get(k) is not None for k in sent):
+        raise UnknownSettingError(
+            f"{where}: {', '.join(unknown)} would not be sent and nothing else is set; nothing was sent. "
+            f"It takes {', '.join(sorted(sent))}"
+        )
+
+
 def check_network(network: Any, *, where: str = "network", known: Optional[Collection[str]] = None) -> None:
     """``network`` on create (or the given ``known`` keys, for an update), with its rules and egress proxy."""
     if known is None:
@@ -129,13 +140,7 @@ def check_network(network: Any, *, where: str = "network", known: Optional[Colle
     network = _check(where, network, known, aliases)
     # An E2B without the type cannot say what it sends; judge by the keys E2B 2.61 sends, so settings that
     # would all be dropped are not turned into a sandbox with the default network.
-    sent = known if known is not None else _CREATE_NETWORK_KEYS
-    unknown = [k for k, v in network.items() if k not in sent and v is not None]
-    if unknown and not any(network.get(k) is not None for k in sent):
-        raise UnknownSettingError(
-            f"{where}: {', '.join(unknown)} would not be sent and nothing else is set; nothing was sent. "
-            f"It takes {', '.join(sorted(sent))}"
-        )
+    _refuse_nothing_sent(where, network, known if known is not None else _CREATE_NETWORK_KEYS)
     rules = network.get("rules")
     if isinstance(rules, Mapping):
         for host, entries in rules.items():
@@ -149,14 +154,32 @@ def check_network(network: Any, *, where: str = "network", known: Optional[Colle
     _check(f"{where}.egress_proxy.tls", proxy.get("tls"), None if tls is None else tls | {"enabled"})
 
 
+#: What E2B 2.61 sends of ``lifecycle`` and of an ``on_timeout`` object.
+_LIFECYCLE_KEYS = frozenset({"on_timeout", "auto_resume"})
+_ON_TIMEOUT_KEYS = frozenset({"action", "mode", "keep_memory"})
+
+
 def check_lifecycle(lifecycle: Any) -> None:
-    lifecycle = _check("lifecycle", lifecycle, typed_keys("SandboxLifecycle"), report=warn_ignored)
-    _check(
-        "lifecycle.on_timeout",
-        lifecycle.get("on_timeout"),
-        typed_keys("SandboxOnTimeoutPause", "SandboxOnTimeoutKill"),
-        report=warn_ignored,
-    )
+    """``lifecycle`` on create: a dropped key can leave a sandbox to be deleted at its deadline, not paused."""
+    known = typed_keys("SandboxLifecycle")
+    lifecycle = _check("lifecycle", lifecycle, known)
+    _refuse_nothing_sent("lifecycle", lifecycle, known if known is not None else _LIFECYCLE_KEYS)
+    known = typed_keys("SandboxOnTimeoutPause", "SandboxOnTimeoutKill")
+    on_timeout = _check("lifecycle.on_timeout", lifecycle.get("on_timeout"), known)
+    _refuse_nothing_sent("lifecycle.on_timeout", on_timeout, known if known is not None else _ON_TIMEOUT_KEYS)
+
+
+#: Calls that delete a sandbox or set when it ends, and what to say when one is given an option it does not take.
+_ENDING_TIPS = {
+    "kill": "kill() deletes the sandbox; to keep its state call create_snapshot() first, or pause()",
+    "set_timeout": 'set_timeout() only moves the deadline; what happens then is create(lifecycle={"on_timeout": ...})',
+}
+
+
+def _connection_typo(key: str) -> bool:
+    """Whether ``key`` is a near miss of an option that only changes how the request is made."""
+    options = CONNECTION_KEYS | {"logger"}
+    return _plain(key) in map(_plain, options) or bool(difflib.get_close_matches(key, options, 1, 0.8))
 
 
 def _parameters(function: Any) -> Mapping[str, inspect.Parameter]:
@@ -213,7 +236,8 @@ _SNAPSHOT_TIP = "snapshots cannot be filtered by it"
 
 class _Guarded:
     """An instance method that warns about, and drops, a keyword it has no use for; ``fork`` refuses a network
-    setting and ``list_snapshots`` a query filter. Called on the class, it is left as it is: the class forms raise ``TypeError`` for one already."""
+    setting, ``list_snapshots`` a query filter, and ``kill`` and ``set_timeout`` anything but a misspelled
+    connection option. Called on the class, it is left as it is: the class forms raise ``TypeError`` for one already."""
 
     def __init__(self, name: str, inner: Any, known: frozenset[str]):
         self.name, self.inner, self.known = name, inner, known
@@ -232,6 +256,15 @@ class _Guarded:
                     refuse(where, network, self.known, set_by_source)
                 if self.name == "list_snapshots":
                     _refuse_filters(where, kwargs, self.known, _SNAPSHOT_TIP)
+                if self.name == "connect":
+                    # A dropped timeout leaves the sandbox the default deadline, so it can be deleted early.
+                    late = [k for k, v in kwargs.items()
+                            if k not in self.known and v is not None and difflib.get_close_matches(k, ["timeout"], 1, 0.75)]
+                    refuse(where, late, self.known)
+                if self.name in _ENDING_TIPS:
+                    lost = [k for k, v in kwargs.items()
+                            if k not in self.known and v is not None and not _connection_typo(k)]
+                    refuse(where, lost, self.known, dict.fromkeys(lost, _ENDING_TIPS[self.name]))
                 kwargs = _drop_unknown(where, kwargs, self.known)
             return bound(*args, **kwargs)
 

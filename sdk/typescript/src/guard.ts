@@ -2,13 +2,15 @@
 //
 // e2b rebuilds the request from the keys it knows, so a misspelled denyOut or sandbox.fork({ network }) succeeds
 // with the setting missing. Where that changes who can reach the sandbox or what it can reach (the network
-// settings), which sandboxes a listing returns (its filters), or what a link or token grants, the call is refused
-// before any request; anything else is ignored with a warning, once per key.
+// settings), whether it is paused or deleted (lifecycle, and the options of kill and setTimeout), which sandboxes a
+// listing returns (its filters), or what a link or token grants, the call is refused before any request; anything
+// else is ignored with a warning, once per key.
 //
 // Types are gone at runtime, so the known keys are listed here; test/guard.test.ts compares them with the
 // installed e2b's types and fails when e2b adds or removes one. With an e2b outside TESTED_E2B, or one whose
-// version cannot be read (a bundle, a browser), network settings only warn: a newer e2b may know a key we do not
-// list. Listing filters and our own link and token calls are refused whatever the version.
+// version cannot be read (a bundle, a browser), network and lifecycle settings only warn (unless nothing known is
+// set): a newer e2b may know a key we do not list. Listing filters, kill, setTimeout and our own link and token
+// calls are refused whatever the version.
 import { InvalidArgumentError } from "e2b";
 
 /** e2b's keys, by the name of its type. */
@@ -113,7 +115,7 @@ export function requireKnown(where: string, value: unknown, known: readonly stri
 }
 
 /**
- * `requireKnown` for network settings: with an e2b the lists are not known to be right for, it warns instead.
+ * `requireKnown` for network and lifecycle settings: with an e2b the lists are not known to be right for, it warns instead.
  */
 export function refuseUnknown(where: string, value: unknown, known: readonly string[], aliases: Aliases = {}): void {
   (listsAreCurrent() ? requireKnown : warnUnknown)(where, value, known, aliases);
@@ -187,12 +189,58 @@ const CONNECT_KEYS = [...E2B_KEYS.SandboxConnectOpts, ...CONNECTION_KEYS, "waitF
 export function checkCreate(opts: unknown): void {
   const o = (opts ?? {}) as { network?: unknown; lifecycle?: { onTimeout?: unknown } };
   checkNetwork(o.network);
-  warnUnknown("lifecycle", o.lifecycle, E2B_KEYS.SandboxLifecycle);
-  warnUnknown("lifecycle.onTimeout", o.lifecycle?.onTimeout, E2B_KEYS.SandboxOnTimeout);
+  // A dropped lifecycle setting leaves the sandbox to be deleted at its deadline, not paused.
+  for (const [where, value, known] of [
+    ["lifecycle", o.lifecycle, E2B_KEYS.SandboxLifecycle],
+    ["lifecycle.onTimeout", o.lifecycle?.onTimeout, E2B_KEYS.SandboxOnTimeout],
+  ] as const) {
+    refuseUnknown(where, value, known);
+    refuseNothingKnown(where, value, known);
+  }
+  refuseMisplacedLifecycle(opts);
   warnUnknown("Sandbox.create", opts, CREATE_KEYS, { size: "use withSize(opts, size)" });
 }
 
+/**
+ * Refuse `lifecycle` or `timeoutMs` misspelled, or a lifecycle setting put beside it: dropped, the sandbox is
+ * deleted at the default deadline instead of paused or kept for as long as asked.
+ */
+function refuseMisplacedLifecycle(opts: unknown): void {
+  const inside = 'it goes in lifecycle: { onTimeout: "pause" }';
+  const meant = ["lifecycle", "timeoutMs", "autoPause", "onTimeout", "autoResume"];
+  const dropped = Object.entries(opts ?? {}).filter(([k]) => !CREATE_KEYS.includes(k) && hint(k, meant, {}));
+  const aliases = Object.fromEntries(
+    dropped.filter(([k]) => !hint(k, ["lifecycle", "timeoutMs"], {})).map(([k]) => [k, inside]),
+  );
+  requireKnown("Sandbox.create", Object.fromEntries(dropped), CREATE_KEYS, aliases);
+}
+
+/** Refuse a misspelled `timeoutMs` on connect: dropped, the sandbox gets the default deadline. */
+function refuseMisspelledTimeout(where: string, opts: unknown, known: readonly string[]): void {
+  const dropped = Object.entries(opts ?? {}).filter(([k]) => !known.includes(k) && hint(k, ["timeoutMs"], {}));
+  requireKnown(where, Object.fromEntries(dropped), known);
+}
+
+/**
+ * For calls that delete a sandbox or set when it ends: refuse any option but a misspelled connection option,
+ * which only changes how the request is made (that one warns).
+ */
+function checkEnding(where: string, opts: unknown, tip: string): void {
+  const lost = Object.entries(opts ?? {}).filter(([k]) => !CONNECTION_KEYS.includes(k) && !hint(k, CONNECTION_KEYS, {}));
+  requireKnown(where, Object.fromEntries(lost), CONNECTION_KEYS, Object.fromEntries(lost.map(([k]) => [k, tip])));
+  warnUnknown(where, opts, CONNECTION_KEYS);
+}
+
+export function checkKill(opts: unknown): void {
+  checkEnding("kill", opts, "kill deletes the sandbox; to keep its state call createSnapshot() first, or pause()");
+}
+
+export function checkSetTimeout(opts: unknown): void {
+  checkEnding("setTimeout", opts, "setTimeout only moves the deadline; what happens then is create({ lifecycle: { onTimeout } })");
+}
+
 export function checkConnect(opts: unknown): void {
+  refuseMisspelledTimeout("Sandbox.connect", opts, CONNECT_KEYS);
   warnUnknown("Sandbox.connect", opts, CONNECT_KEYS);
 }
 

@@ -76,11 +76,23 @@ describe("create", () => {
 
   it.each([
     [{ onTimeout: "pause", on_timeout: "pause" }, /did you mean onTimeout/],
+    [{ on_timout: "pause" }, /did you mean onTimeout/],
     [{ onTimeout: "pause", auto_resume: true }, /did you mean autoResume/],
-    [{ onTimeout: "pause", paused_retention_ms: 1 }, /lifecycle does not take paused_retention_ms; it is ignored/],
+    [{ onTimeout: "pause", paused_retention_ms: 1 }, /lifecycle does not take paused_retention_ms/],
     [{ onTimeout: { action: "pause", keep_memory: false } }, /did you mean keepMemory/],
-  ])("warns about lifecycle %j", async (lifecycle, match) => {
-    await warns(() => create({ lifecycle }), match);
+    [{ onTimeout: { actoin: "pause" } }, /lifecycle.onTimeout does not take actoin/],
+  ])("refuses lifecycle %j", async (lifecycle, match) => {
+    await refused(() => create({ lifecycle }), match);
+    await refused(() => Sandbox.create("base", { apiUrl: gw.url, lifecycle } as never), match);
+  });
+
+  it.each([
+    [{ lifeCycle: { onTimeout: "pause" } }, /did you mean lifecycle/],
+    [{ lifecyle: { onTimeout: "pause" } }, /did you mean lifecycle/],
+    [{ autoPause: true }, /autoPause: it goes in lifecycle/],
+    [{ onTimeout: "pause" }, /onTimeout: it goes in lifecycle/],
+  ])("refuses lifecycle misspelled or misplaced %j", async (o, match) => {
+    await refused(() => create(o), match);
   });
 
   it("sends what e2b knows", async () => {
@@ -90,15 +102,23 @@ describe("create", () => {
   });
 
   it("warns once about any other unknown option, on create and connect", async () => {
-    const sbx = await create({ timeout_ms: 5, envVars: {} });
-    await create({ timeout_ms: 5 });
+    const sbx = await create({ envVars: {} });
+    await create({ envVars: {} });
     await Sandbox.connect(sbx.sandboxId, { ...opts(), idle_ms: 1 } as never);
     await sbx.connect({ idle_ms: 1 } as never);
     expect(warn.mock.calls.map((c) => String(c[0]))).toEqual([
       expect.stringMatching(/does not take envVars; it is ignored/),
-      expect.stringMatching(/does not take timeout_ms; it is ignored. timeout_ms: did you mean timeoutMs\?/),
       expect.stringMatching(/does not take idle_ms/),
     ]);
+  });
+
+  it("refuses a misspelled timeoutMs on create and connect: the default deadline would delete it early", async () => {
+    await refused(() => create({ timeout_ms: 600_000 }), /does not take timeout_ms; nothing was sent. timeout_ms: did you mean timeoutMs\?/);
+    await refused(() => create({ timeout: 600_000 }), /did you mean timeoutMs/);
+    const sbx = await create({ timeoutMs: 600_000 });
+    await refused(() => Sandbox.connect(sbx.sandboxId, { ...opts(), timeout_ms: 600_000 } as never), /did you mean timeoutMs/);
+    await refused(() => sbx.connect({ timeout: 600_000 } as never), /did you mean timeoutMs/);
+    await create({ timeout_ms: undefined });
   });
 
   it("tailscale: false takes the request out of copied metadata", async () => {
@@ -133,6 +153,45 @@ describe("other calls", () => {
     await warns(() => sbx.pause({ keep_memory: false } as never), /did you mean keepMemory/);
     await warns(() => sbx.betaPause({ Mode: "memory" } as never), /did you mean mode/);
     await warns(() => Sandbox.pause(sbx.sandboxId, { ...opts(), Strict: true } as never), /did you mean strict/);
+  });
+
+  it.each([
+    ["the pinned e2b", undefined],
+    ["a newer e2b", () => "99.0.0"],
+    ["an unreadable version", () => undefined],
+  ])("kill and setTimeout refuse unknown options, with %s", async (_, reader) => {
+    const sbx = await create({});
+    resetGuard(reader);
+    const id = sbx.sandboxId;
+    for (const o of [{ keepSnapshot: true }, { keepSnapshott: true }, { onTimeout: "pause" }, { on_timout: "pause" }, { onTimeout: { actoin: "pause" } }]) {
+      await refused(() => sbx.kill(o as never), /kill does not take .*createSnapshot/);
+      await refused(() => Sandbox.kill(id, { ...opts(), ...o } as never), /kill does not take/);
+      await refused(() => sbx.setTimeout(300_000, o as never), /setTimeout does not take .*only moves the deadline/);
+      await refused(() => Sandbox.setTimeout(id, 300_000, { ...opts(), ...o } as never), /setTimeout does not take/);
+    }
+    for (const call of [
+      () => sbx.setTimeout(300_000, { requestTimeoutMs: 5000, onTimeout: undefined } as never),
+      () => Sandbox.setTimeout(id, 300_000, opts()),
+      () => sbx.kill({ requestTimeoutMs: 5000 }),
+    ]) {
+      const sent = gw.requests.length;
+      await call();
+      expect(gw.requests.length).toBe(sent + 1);
+    }
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it("kill and setTimeout only warn about a misspelled connection option", async () => {
+    const sbx = await create({});
+    await warns(() => sbx.setTimeout(300_000, { requestTimeoutM: 5 } as never), /did you mean requestTimeoutMs/);
+    await warns(() => sbx.kill({ requestTimeoutM: 5 } as never), /did you mean requestTimeoutMs/);
+  });
+
+  it("e2b's create still kills a sandbox of a too old template", async () => {
+    const json = gw.sandboxJson.bind(gw);
+    gw.sandboxJson = ((...a: Parameters<typeof json>) => ({ ...json(...a), envdVersion: "0.0.1" })) as typeof gw.sandboxJson;
+    await expect(create({ metadata: { a: "b" }, lifecycle: { onTimeout: "pause" } })).rejects.toThrow(/update the template/);
+    expect(gw.requests.at(-1)!.method).toBe("DELETE");
   });
 
   it.each([
@@ -237,13 +296,28 @@ describe("other calls", () => {
   });
 
   it.each([
+    ["pinned", undefined],
+    ["newer than tested", () => "2.69.0"],
+    ["unreadable", () => undefined],
+  ])("an e2b %s: lifecycle with nothing known set is refused", async (_, reader) => {
+    resetGuard(reader);
+    await refused(() => create({ lifecycle: { on_timout: "pause" } }), /on_timout/);
+    await refused(() => create({ lifecycle: { onTimeout: { actoin: "pause" } } }), /actoin/);
+    await refused(() => create({ lifeCycle: { onTimeout: "pause" } }), /did you mean lifecycle/);
+    await create({ lifecycle: { onTimeout: "pause" } });
+    expect((gw.requests.at(-1)!.body as { autoPause: boolean }).autoPause).toBe(true);
+  });
+
+  it.each([
     ["newer than tested", () => "2.69.0"],
     ["older than tested", () => "2.60.9"],
     ["unreadable", () => undefined],
-  ])("an e2b %s: network settings only warn", async (_, reader) => {
+  ])("an e2b %s: network and lifecycle settings only warn", async (_, reader) => {
     const sbx = await create({});
     for (const call of [
       () => create({ network: { newThing: 1, denyOut: ["8.8.8.8/32"] } as never }),
+      () => create({ lifecycle: { newThing: 1, onTimeout: "pause" } as never }),
+      () => create({ lifecycle: { onTimeout: { action: "pause", newThing: 1 } } as never }),
       () => sbx.fork({ network: {} } as never),
       () => sbx.updateNetwork({ newThing: 1, denyOut: ["8.8.8.8/32"] } as never),
     ]) {
