@@ -1160,6 +1160,9 @@ func (s *server) resumeSandbox(ctx context.Context, _ *mcp.CallToolRequest, in r
 	if in.TimeoutSeconds != nil {
 		t = *in.TimeoutSeconds
 	}
+	if t == 0 || t < -1 {
+		return nil, statusOut{}, errors.New("timeout_seconds must be positive, or -1 for no time limit")
+	}
 	_, resumed, err := s.cfg.API.ConnectSandbox(ctx, in.SandboxID, t)
 	if err != nil {
 		return nil, statusOut{}, err

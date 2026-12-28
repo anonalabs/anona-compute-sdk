@@ -16,7 +16,8 @@
  */
 import { type ConnectionConfig, InvalidArgumentError } from "e2b";
 
-import { getJson, postJson, putJson } from "./http.js";
+import { requireKnown } from "./guard.js";
+import { getJson, postJson, putJson, type RequestOpts } from "./http.js";
 
 /** Default lifetime of a preview link, in seconds. */
 export const DEFAULT_PREVIEW_TTL = 3600;
@@ -38,7 +39,10 @@ export interface PreviewLink {
   expiresAt: string;
 }
 
-export interface PreviewLinkOpts {
+/** The wire name of `ttl`, in either spelling. */
+export const TTL_ALIASES = { ttlSeconds: "did you mean ttl?", ttl_seconds: "did you mean ttl?" };
+
+export interface PreviewLinkOpts extends RequestOpts {
   /** Lifetime in seconds, 60 to 86400. Default 3600. */
   ttl?: number;
 }
@@ -96,12 +100,13 @@ export async function createPreviewLink(
   port: number,
   opts?: PreviewLinkOpts,
 ): Promise<PreviewLink> {
+  requireKnown("createPreviewLink", opts, ["ttl", "signal", "requestTimeoutMs"], TTL_ALIASES);
   checkPort(port);
   const ttl = opts?.ttl ?? DEFAULT_PREVIEW_TTL;
   if (!Number.isInteger(ttl) || ttl < MIN_PREVIEW_TTL || ttl > MAX_PREVIEW_TTL) {
     throw new InvalidArgumentError(`ttl must be a whole number of seconds from ${MIN_PREVIEW_TTL} to ${MAX_PREVIEW_TTL}`);
   }
-  const body = await postJson<LinkResponse>(config, `${path(sandboxId)}/preview-links`, { port, ttlSeconds: ttl });
+  const body = await postJson<LinkResponse>(config, `${path(sandboxId)}/preview-links`, { port, ttlSeconds: ttl }, opts);
   return {
     url: body?.url ?? "",
     sandboxId: body?.sandboxID ?? sandboxId,
@@ -111,13 +116,13 @@ export async function createPreviewLink(
 }
 
 /** `POST /v1/sandboxes/{sandboxId}/preview-links:revoke-all`. */
-export async function revokePreviewLinks(config: ConnectionConfig, sandboxId: string): Promise<void> {
-  await postJson(config, `${path(sandboxId)}/preview-links:revoke-all`);
+export async function revokePreviewLinks(config: ConnectionConfig, sandboxId: string, opts?: RequestOpts): Promise<void> {
+  await postJson(config, `${path(sandboxId)}/preview-links:revoke-all`, undefined, opts);
 }
 
 /** `GET /v1/sandboxes/{sandboxId}/access`. */
-export async function getAccess(config: ConnectionConfig, sandboxId: string): Promise<SandboxAccess> {
-  return toAccess(await getJson<AccessResponse>(config, `${path(sandboxId)}/access`), sandboxId);
+export async function getAccess(config: ConnectionConfig, sandboxId: string, opts?: RequestOpts): Promise<SandboxAccess> {
+  return toAccess(await getJson<AccessResponse>(config, `${path(sandboxId)}/access`, opts), sandboxId);
 }
 
 /** `PUT /v1/sandboxes/{sandboxId}/ports/{port}`. */
@@ -126,15 +131,16 @@ export async function setPortPublic(
   sandboxId: string,
   port: number,
   isPublic: boolean,
+  opts?: RequestOpts,
 ): Promise<SandboxAccess> {
   checkPort(port);
-  const body = await putJson<AccessResponse>(config, `${path(sandboxId)}/ports/${port}`, { public: isPublic });
+  const body = await putJson<AccessResponse>(config, `${path(sandboxId)}/ports/${port}`, { public: isPublic }, opts);
   return toAccess(body, sandboxId);
 }
 
 /** `PUT /v1/sandboxes/{sandboxId}/name`. Resolves to the name stored (`""` for none). */
-export async function rename(config: ConnectionConfig, sandboxId: string, name: string): Promise<string> {
+export async function rename(config: ConnectionConfig, sandboxId: string, name: string, opts?: RequestOpts): Promise<string> {
   if (typeof name !== "string") throw new InvalidArgumentError('name must be a string; "" removes the name');
-  const body = await putJson<{ sandboxID?: string; name?: string }>(config, `${path(sandboxId)}/name`, { name });
+  const body = await putJson<{ sandboxID?: string; name?: string }>(config, `${path(sandboxId)}/name`, { name }, opts);
   return body?.name ?? "";
 }

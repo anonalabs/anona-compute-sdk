@@ -116,6 +116,8 @@ type NetworkUpdate struct {
 	AllowInternet *bool    `json:"allow_internet_access"`
 	AllowOut      []string `json:"allowOut"`
 	DenyOut       []string `json:"denyOut"`
+	AllowPublic   *bool    `json:"allowPublicTraffic"`
+	MaskHost      *string  `json:"maskRequestHost"`
 }
 
 // LogEntry is components.schemas.SandboxLogEntry.
@@ -1597,6 +1599,32 @@ func (s *Server) putNetwork(w http.ResponseWriter, r *http.Request, body []byte)
 	if in.AllowInternet == nil {
 		keep := sb.AllowNet == nil || *sb.AllowNet
 		in.AllowInternet = &keep
+	}
+	// As the gateway: public access can only be turned off, and
+	// maskRequestHost (never set here) is fixed at create.
+	if in.AllowPublic != nil && *in.AllowPublic && !sb.AllowPublic {
+		writeErrCode(w, http.StatusBadRequest, "network_setting_fixed",
+			"public access can be turned off on a running sandbox but not on, and this sandbox is private. Nothing was changed.")
+		return
+	}
+	if in.MaskHost != nil && *in.MaskHost != "" {
+		writeErrCode(w, http.StatusBadRequest, "network_setting_fixed",
+			"maskRequestHost is fixed when the sandbox is created and cannot be changed on a running one. Nothing was changed.")
+		return
+	}
+	if in.AllowPublic != nil {
+		sb.AllowPublic = *in.AllowPublic
+	}
+	// Only those two keys leave what the sandbox may reach as it was.
+	var keys map[string]any
+	_ = json.Unmarshal(body, &keys)
+	outbound := len(keys) == 0
+	for k := range keys {
+		outbound = outbound || k != "allowPublicTraffic" && k != "maskRequestHost"
+	}
+	if !outbound {
+		w.WriteHeader(http.StatusNoContent)
+		return
 	}
 	sb.Network = &in
 	if slices.Contains(in.AllowOut, "1.1.1.1") {

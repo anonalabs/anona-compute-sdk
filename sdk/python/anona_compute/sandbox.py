@@ -17,12 +17,13 @@ from anona_compute._config import (
     warn_env_conflicts,
 )
 from anona_compute._extras import HelpRollbackMixin
+from anona_compute._guard import SettingsGuardMixin, guard_instance_methods
 from anona_compute.access import AccessMixin
 from anona_compute._wait import CapacityWaitMixin
 from anona_compute.idle import IdlePause
 from anona_compute.live import Live
 from anona_compute.ssh import Ssh
-from anona_compute.tailscale import tailscale_metadata
+from anona_compute.tailscale import tailscale_metadata, without_tailscale
 
 
 SandboxSize = Literal["small", "medium", "large", "xl"]
@@ -91,7 +92,7 @@ def anona_defaults(explicit: Mapping[str, Any] | None = None) -> ApiParams:
     return params
 
 
-class Sandbox(CapacityWaitMixin, HelpRollbackMixin, AccessMixin):
+class Sandbox(SettingsGuardMixin, CapacityWaitMixin, HelpRollbackMixin, AccessMixin):
     """Every ``e2b.Sandbox`` method works unchanged; ``live``, ``ssh`` and ``idle_pause`` are added, as are
     preview links, public ports and ``rename`` (``anona_compute.access``), and ``create`` and ``connect`` wait for capacity when the fleet is full."""
 
@@ -108,7 +109,7 @@ class Sandbox(CapacityWaitMixin, HelpRollbackMixin, AccessMixin):
         template: str | None = None,
         *args: Any,
         size: str | None = None,
-        tailscale: bool = False,
+        tailscale: bool | None = None,
         wait_for_capacity: float | None = None,
         on_capacity_wait: OnCapacityWait | None = None,
         **kwargs: Any,
@@ -122,7 +123,10 @@ class Sandbox(CapacityWaitMixin, HelpRollbackMixin, AccessMixin):
 
         ``tailscale=True`` joins the sandbox to your tailnet (connect Tailscale for the team first, or
         the create is refused); ``anona_compute.tailscale_status`` reads the membership. Not with a
-        snapshot.
+        snapshot. ``tailscale=False`` also takes the request out of ``metadata`` (copied from another sandbox, say).
+
+        A key of ``network`` that E2B would not send raises ``InvalidArgumentException`` before any
+        request; one of ``lifecycle`` is ignored with an ``AnonaSettingWarning``.
 
         When the fleet is full the API answers ``503`` with ``Should-Retry:
         true`` and ``Retry-After`` while a host starts. The create then waits
@@ -135,6 +139,8 @@ class Sandbox(CapacityWaitMixin, HelpRollbackMixin, AccessMixin):
             args, kwargs = _with_metadata(args, kwargs, lambda md: size_metadata(size, md))
         if tailscale:
             args, kwargs = _with_metadata(args, kwargs, tailscale_metadata)
+        elif tailscale is not None:
+            args, kwargs = _with_metadata(args, kwargs, without_tailscale)
         return super().create(
             template, *args, wait_for_capacity=wait_for_capacity, on_capacity_wait=on_capacity_wait, **kwargs
         )
@@ -157,3 +163,6 @@ class Sandbox(CapacityWaitMixin, HelpRollbackMixin, AccessMixin):
         E2B's ``on_timeout``, which acts when the deadline runs out.
         """
         return IdlePause(self.sandbox_id, self.connection_config)
+
+
+guard_instance_methods(Sandbox)

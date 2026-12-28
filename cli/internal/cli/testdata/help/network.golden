@@ -17,12 +17,19 @@ combined with the other flags.
 An update reads the policy before and after it, and prints a warning on stderr
 naming any allow-out, deny-out or rule entries it removed. Entries the platform
 keeps on its own, such as its DNS resolvers, are not named. The warning does
-not change stdout, --json or the exit code.
+not change stdout, --json or the exit code. An update that holds only
+allowPublicTraffic and maskRequestHost removes nothing, so it has no such
+warning.
 
 Opening the network wider than it is now (internet on, a new allowed host, a
 dropped deny entry) needs an API key with the sandboxes:network scope, or a
 dashboard login; narrowing needs only access to the sandbox. A team that has
 made its network settings a ceiling also refuses a policy past them.
+
+On a running sandbox public access can be turned off ("allowPublicTraffic":
+false) but not on, and maskRequestHost is fixed at create. Ports made public
+one by one, and connections already open, stay. A --network-file holding only
+allowPublicTraffic and maskRequestHost changes nothing the sandbox may reach.
 
 Usage:
   anona-compute network SANDBOX_ID [flags]

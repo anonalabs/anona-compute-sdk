@@ -14,10 +14,14 @@ from typing import Any, Dict, Mapping
 from e2b.connection_config import ConnectionConfig
 from e2b.exceptions import InvalidArgumentException
 
+from anona_compute._guard import check_network, refuse, typed_keys
 from anona_compute._http import put_json
 
 # What the stock SDK sends (SandboxNetworkUpdate).
-E2B_NETWORK_KEYS = frozenset({"allow_out", "deny_out", "dns_servers", "egress_proxy", "rules", "allow_internet_access"})
+# From the installed E2B's type; the fixed set is what every supported E2B (2.61 and later) sends.
+E2B_NETWORK_KEYS = typed_keys("SandboxNetworkUpdate") or frozenset(
+    {"allow_out", "deny_out", "dns_servers", "egress_proxy", "rules", "allow_internet_access"}
+)
 # Anona's ingress settings, sent as allowPublicTraffic and maskRequestHost. An
 # update that holds only these leaves the outbound policy as it is.
 ANONA_NETWORK_KEYS = {"allow_public_traffic": "allowPublicTraffic", "mask_request_host": "maskRequestHost"}
@@ -28,16 +32,12 @@ def check_network_update(network: Mapping[str, Any]) -> None:
     mix of ingress and egress settings (check_network_update_mix)."""
     if not isinstance(network, Mapping):
         raise InvalidArgumentException("network must be a dict of network settings")
-    unknown = sorted(set(network) - E2B_NETWORK_KEYS - set(ANONA_NETWORK_KEYS))
-    if unknown:
-        known = ", ".join(sorted(E2B_NETWORK_KEYS | set(ANONA_NETWORK_KEYS)))
-        raise InvalidArgumentException(
-            f"update_network does not take {', '.join(unknown)}; nothing was sent. It takes {known}"
-        )
+    known = E2B_NETWORK_KEYS | set(ANONA_NETWORK_KEYS)
+    refuse("update_network", [k for k, v in network.items() if k not in known and v is not None], known)
+    check_network(network, known=known)
     check_network_update_mix(network)
-    if (any(k in network for k in ANONA_NETWORK_KEYS) and not any(network.get(k) is not None for k in ANONA_NETWORK_KEYS)
-            and not any(k in network for k in E2B_NETWORK_KEYS)):
-        # Sent on, this would be an empty update, which clears the outbound policy.
+    if network and not any(network.get(k) is not None for k in known):
+        # Sent on, this would be an empty update, which clears the outbound policy (None counts as not set).
         raise InvalidArgumentException(
             "nothing is set in this update; nothing was sent. To clear the outbound policy on purpose, send an empty update {}"
         )
@@ -57,7 +57,7 @@ def check_network_update_mix(network: Mapping[str, Any]) -> None:
     sandbox means. Send them in their own call.
     """
     ingress = sorted(k for k in network if k in ANONA_NETWORK_KEYS and network[k] is not None)
-    egress = sorted(k for k in network if k in E2B_NETWORK_KEYS)
+    egress = sorted(k for k in network if k in E2B_NETWORK_KEYS and network[k] is not None)
     if ingress and egress:
         raise InvalidArgumentException(
             f"send {', '.join(ingress)} in its own update_network call, without {', '.join(egress)}; nothing was sent. "

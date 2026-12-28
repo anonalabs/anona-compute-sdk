@@ -9,7 +9,8 @@
  */
 import { type ConnectionConfig, InvalidArgumentError } from "e2b";
 
-import { postJson } from "./http.js";
+import { requireKnown } from "./guard.js";
+import { postJson, type RequestOpts } from "./http.js";
 
 export const DEFAULT_USER = "user";
 export const DEFAULT_PROXY_COMMAND = "anona-compute ssh --proxy %h";
@@ -40,7 +41,8 @@ export class Ssh {
   ) {}
 
   /** Ask the gateway to sign an OpenSSH public key (the key text, not a path). */
-  async certificate(publicKey: string): Promise<SshCertificate> {
+  async certificate(publicKey: string, opts?: RequestOpts): Promise<SshCertificate> {
+    requireKnown("ssh.certificate", opts, ["signal", "requestTimeoutMs"]);
     const key = publicKey.trim();
     if (key.includes("PRIVATE KEY")) throw new InvalidArgumentError("refusing to send a private key");
     if (!KEY_TYPES.some((t) => key.startsWith(t + " "))) {
@@ -54,7 +56,7 @@ export class Ssh {
       expiresAt?: string;
     }>(this.conn, `/v1/sandboxes/${encodeURIComponent(this.sandboxId)}/ssh-certs`, {
       publicKey: key,
-    });
+    }, opts);
     if (!body) throw new InvalidArgumentError("gateway returned an empty certificate response");
     return {
       cert: body.certificate,

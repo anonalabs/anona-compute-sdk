@@ -714,3 +714,18 @@ func TestCreateFromSnapshotRefusesInternetTrue(t *testing.T) {
 		t.Fatalf("internet true on a template refused: %v", res.Content)
 	}
 }
+
+// A zero timeout used to be left out of the request, so the server's default
+// applied; it is refused.
+func TestResumeRefusesZeroTimeout(t *testing.T) {
+	cs, srv := connect(t, false)
+	id := srv.AddSandbox("base")
+	before := len(srv.Requests())
+	_, res := call(t, cs, "resume_sandbox", map[string]any{"sandbox_id": id, "timeout_seconds": 0})
+	if !res.IsError || !strings.Contains(errText(res), "timeout_seconds must be positive") {
+		t.Fatalf("result: %+v", res)
+	}
+	if n := len(srv.Requests()) - before; n != 0 {
+		t.Errorf("sent %d requests", n)
+	}
+}

@@ -524,6 +524,11 @@ func TestCrossHostRedirectNotFollowed(t *testing.T) {
 	if h := fh.take(); r.code == 0 || strings.Join(h, "\n") != "redirect.legit.invalid /v2/sandboxes flag-key" {
 		t.Fatalf("exit %d, requests %v\n%s", r.code, h, r.stderr)
 	}
+	// The refusal says what happened, not just "Found".
+	if r.code != 1 || !strings.Contains(r.stderr, "redirect to https://") || !strings.Contains(r.stderr, "a different host") ||
+		!strings.Contains(r.stderr, "nothing was sent there") {
+		t.Errorf("exit %d, message not clear:\n%s", r.code, r.stderr)
+	}
 	r = e.run("--api-key", chFlagKey, "--api-url", "https://same.legit.invalid", "list", "--json")
 	want := "same.legit.invalid /v2/sandboxes flag-key\nsame.legit.invalid /moved/v2/sandboxes flag-key"
 	if h := fh.take(); r.code != 0 || strings.Join(h, "\n") != want {

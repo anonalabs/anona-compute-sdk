@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -86,6 +87,17 @@ func usageErr(format string, args ...any) error {
 	return &exitError{code: ExitUsage, err: fmt.Errorf(format, args...)}
 }
 
+// refuseBlank refuses a flag that was given with an empty value, typically
+// from an unset shell variable: taken as absent it would be silently dropped.
+func refuseBlank(cmd *cobra.Command, names ...string) error {
+	for _, n := range names {
+		if f := cmd.Flags().Lookup(n); f != nil && f.Changed && strings.TrimSpace(f.Value.String()) == "" {
+			return usageErr("--%s is empty: give a value or leave the flag out", n)
+		}
+	}
+	return nil
+}
+
 // silentExit exits with a code and prints nothing more.
 func silentExit(code int) error { return &exitError{code: code} }
 
@@ -112,6 +124,14 @@ type app struct {
 	// envWarned is set once the environment-conflict warnings are printed
 	// (or must not be: doctor reports them as a check instead).
 	envWarned bool
+	// profileFrom is what selected the profile ("--profile" or
+	// ANONA_COMPUTE_PROFILE, "" for neither), selected the name it gave and
+	// profileUnknown that it names none. Set by checkProfile.
+	profileFrom    string
+	selected       string
+	profileUnknown bool
+	// configWarned is set once the unknown-key warning is printed.
+	configWarned bool
 
 	// set in PersistentPreRunE
 	ctx context.Context
@@ -178,12 +198,12 @@ func (a *app) settings() (config.Settings, error) {
 	if err != nil {
 		return config.Settings{}, err
 	}
-	f, err := config.Load(path)
+	f, err := a.loadConfig(path)
 	if err != nil {
 		return config.Settings{}, err
 	}
 	fl := a.flags()
-	a.warnEnvConflicts(fl)
+	a.warnEnvConflicts(f, fl)
 	return config.Resolve(f, fl, a.getenv), nil
 }
 
@@ -195,7 +215,8 @@ func (a *app) flags() config.Flags {
 // that two environment variables give different values, naming the variable
 // used and the ones ignored, never the values. It goes to stderr in every
 // output mode: stdout carries --json output and, for `mcp`, the protocol.
-func (a *app) warnEnvConflicts(fl config.Flags) {
+// It also says, in one line, when a variable wins over the selected profile.
+func (a *app) warnEnvConflicts(f *config.File, fl config.Flags) {
 	if a.envWarned {
 		return
 	}
@@ -203,6 +224,109 @@ func (a *app) warnEnvConflicts(fl config.Flags) {
 	for _, c := range config.Conflicts(fl, a.getenv) {
 		fmt.Fprintf(a.stderr, "anona-compute: warning: %s\n", c)
 	}
+	// An unknown profile has had its own warning.
+	if a.profileFrom == "" || a.profileUnknown {
+		return
+	}
+	if vars := config.Outranking(f, a.selected, fl, a.getenv); len(vars) > 0 {
+		fmt.Fprintf(a.stderr, "anona-compute: warning: the environment wins over %s %s: using %s (unset to use the profile's)\n",
+			a.profileFrom, a.selected, strings.Join(vars, " and "))
+	}
+}
+
+// loadConfig is config.Load plus one warning per run for keys nothing reads,
+// so a misspelled setting does not pass silently.
+func (a *app) loadConfig(path string) (*config.File, error) {
+	f, err := config.Load(path)
+	if err == nil && len(f.Unknown) > 0 && !a.configWarned {
+		a.configWarned = true
+		fmt.Fprintf(a.stderr, "anona-compute: warning: %s: unknown key ignored: %s (settings are [profiles.NAME] with %s)\n",
+			path, strings.Join(f.Unknown, ", "), strings.Join(config.Keys, ", "))
+	}
+	return f, err
+}
+
+// checkProfile refuses a --profile or ANONA_COMPUTE_PROFILE that names no
+// saved profile, which would otherwise run on the environment or the
+// defaults. With an API key in the environment it only warns, as that key is
+// what runs either way. login and config set create profiles, so they take
+// any name.
+func (a *app) checkProfile(cmd *cobra.Command) error {
+	if cmd.Flags().Changed("profile") {
+		a.profileFrom, a.selected = "--profile", a.profile
+	} else if v := a.getenv("ANONA_COMPUTE_PROFILE"); v != "" {
+		// Set but empty counts as not set, as in config resolution: containers
+		// and CI export empty variables all the time.
+		a.profileFrom, a.selected = "ANONA_COMPUTE_PROFILE", v
+	} else {
+		return nil
+	}
+	switch cmd.CommandPath() {
+	case BinaryName + " login", BinaryName + " config set":
+		if a.profileFrom == "--profile" && a.profile == "" {
+			return usageErr("--profile is empty: give a profile name or leave the flag out")
+		}
+		return nil
+	}
+	var known []string
+	if a.selected != "" {
+		path, err := a.configPath()
+		if err != nil {
+			return err
+		}
+		f, err := a.loadConfig(path)
+		if err != nil {
+			return err
+		}
+		if _, ok := f.Profiles[a.selected]; ok || a.selected == config.DefaultProfile {
+			return nil
+		}
+		known = f.ProfileNames()
+		if !slices.Contains(known, config.DefaultProfile) {
+			known = append(known, config.DefaultProfile)
+			slices.Sort(known)
+		}
+	}
+	a.profileUnknown = true
+	what := fmt.Sprintf("%s is empty", a.profileFrom)
+	if a.selected != "" {
+		what = fmt.Sprintf("no profile named %q (from %s)", a.selected, a.profileFrom)
+	}
+	if v := config.KeyVar(a.flags(), a.getenv); v != "" {
+		fmt.Fprintf(a.stderr, "anona-compute: warning: unknown profile: %s; using the key in %s\n", what, v)
+		return nil
+	}
+	if a.selected == "" {
+		return usageErr("%s: give a profile name or leave it out", what)
+	}
+	return usageErr("%s: known profiles are %s", what, strings.Join(known, ", "))
+}
+
+// checkProfileKey refuses a destructive command when the selected profile is
+// unknown, or names one account and a key in the environment would be used
+// instead.
+func (a *app) checkProfileKey() error {
+	if a.profileFrom == "" {
+		return nil
+	}
+	if a.profileUnknown {
+		return usageErr("%s %q names no saved profile, so it is not clear which team --all would delete sandboxes of. Name a saved profile or leave %s out", a.profileFrom, a.selected, a.profileFrom)
+	}
+	path, err := a.configPath()
+	if err != nil {
+		return err
+	}
+	f, err := a.loadConfig(path)
+	if err != nil {
+		return err
+	}
+	fl := a.flags()
+	v := config.KeyVar(fl, a.getenv)
+	p := f.Profiles[a.selected]
+	if v == "" || (p.APIKey == "" && p.Auth == "") || config.Resolve(f, fl, a.getenv).APIKey == p.APIKey {
+		return nil
+	}
+	return usageErr("%s %s: the key in %s is used instead of the profile's, so --all could delete another team's sandboxes. Unset %s and run again", a.profileFrom, a.selected, v, v)
 }
 
 func (a *app) userAgent() string { return "anona-compute/" + a.version }
@@ -419,7 +543,7 @@ JSON output:
 			if a.output != "text" && a.output != "json" {
 				return usageErr("--output must be text or json, not %q", a.output)
 			}
-			return nil
+			return a.checkProfile(cmd)
 		},
 	}
 	root.SetIn(a.stdin)

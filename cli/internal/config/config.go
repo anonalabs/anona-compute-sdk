@@ -3,6 +3,7 @@
 package config
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -10,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -47,6 +49,8 @@ const AuthSession = "session"
 // File is the whole config file.
 type File struct {
 	Profiles map[string]Profile `toml:"profiles"`
+	// Unknown are the keys in the file that no setting reads, dotted.
+	Unknown []string `toml:"-"`
 }
 
 // HasCredentials reports whether any profile holds a sign-in or an API key.
@@ -93,10 +97,26 @@ func Load(path string) (*File, error) {
 	if err := toml.Unmarshal(data, f); err != nil {
 		return nil, fmt.Errorf("parse %s: %w", path, err)
 	}
+	f.Unknown = unknownKeys(data)
 	if f.Profiles == nil {
 		f.Profiles = map[string]Profile{}
 	}
 	return f, nil
+}
+
+// unknownKeys lists the keys of data that File has no field for.
+func unknownKeys(data []byte) []string {
+	var strict *toml.StrictMissingError
+	if !errors.As(toml.NewDecoder(bytes.NewReader(data)).DisallowUnknownFields().Decode(&File{}), &strict) {
+		return nil
+	}
+	var out []string
+	for _, e := range strict.Errors {
+		if k := strings.Join(e.Key(), "."); !slices.Contains(out, k) {
+			out = append(out, k)
+		}
+	}
+	return out
 }
 
 // Save writes the file with mode 0600 (directory 0700), atomically.
@@ -328,6 +348,37 @@ func hostDecider(fl Flags, getenv func(string) string) string {
 			if e.value(getenv, i) != "" {
 				return n
 			}
+		}
+	}
+	return ""
+}
+
+// Outranking names the environment variables that give an API key or API URL
+// other than profile name's own, and so are used instead of the profile's. A
+// key or URL given by a flag is not counted.
+func Outranking(f *File, name string, fl Flags, getenv func(string) string) []string {
+	var out []string
+	if v := KeyVar(fl, getenv); v != "" && firstEnv(getenv, apiKeyEnv) != f.Profiles[name].APIKey {
+		out = append(out, v)
+	}
+	if v := hostDecider(fl, getenv); v != "" {
+		hidden := append(append([]string{}, apiURLEnv.vars...), domainEnv.vars...)
+		if NormalizeURL(resolve(f, fl, getenv).APIURL) != NormalizeURL(resolve(f, fl, hideEnv(getenv, hidden)).APIURL) {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+// KeyVar is the environment variable the API key comes from, or "" when a
+// flag gives it or no variable does.
+func KeyVar(fl Flags, getenv func(string) string) string {
+	if fl.APIKey != "" {
+		return ""
+	}
+	for i, n := range apiKeyEnv.vars {
+		if apiKeyEnv.value(getenv, i) != "" {
+			return n
 		}
 	}
 	return ""

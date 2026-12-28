@@ -41,6 +41,13 @@ def tailscale_metadata(metadata: dict[str, str] | None = None) -> dict[str, str]
     return out
 
 
+def without_tailscale(metadata: dict[str, str] | None) -> dict[str, str] | None:
+    """``metadata`` without a tailnet join request."""
+    if not metadata or TAILSCALE_METADATA_KEY not in metadata:
+        return metadata
+    return {k: v for k, v in metadata.items() if k != TAILSCALE_METADATA_KEY}
+
+
 @dataclass(frozen=True)
 class TailscaleStatus:
     """A sandbox's tailnet membership: ``state`` is ``joining``, ``joined``,

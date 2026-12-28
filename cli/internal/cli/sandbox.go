@@ -348,6 +348,24 @@ func (o *createOpts) request(defaultTemplate string) (api.NewSandboxV2, error) {
 	return req, nil
 }
 
+// checkBlankFlags refuses the create flags that an empty value would drop to
+// something else than asked, and warns for those that just take the default.
+func (o *createOpts) checkBlankFlags(a *app, cmd *cobra.Command) error {
+	if err := refuseBlank(cmd, "network-file", "idle-pause", "from-snapshot"); err != nil {
+		return err
+	}
+	for _, f := range []struct {
+		name string
+		val  *string
+	}{{"template", &o.template}, {"name", &o.name}, {"size", &o.size}} {
+		if cmd.Flags().Changed(f.name) && strings.TrimSpace(*f.val) == "" {
+			*f.val = ""
+			fmt.Fprintf(a.stderr, "anona-compute: warning: --%s is empty; using the default\n", f.name)
+		}
+	}
+	return nil
+}
+
 func newCreateCmd(a *app) *cobra.Command {
 	o := &createOpts{}
 	c := &cobra.Command{
@@ -389,6 +407,9 @@ Each sandbox is printed as it starts; failures are reported on stderr with a
 summary, and the command exits non-zero if any create failed.`,
 		Args: noArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := o.checkBlankFlags(a, cmd); err != nil {
+				return err
+			}
 			if o.count < 1 || o.count > 100 {
 				return usageErr("--count must be between 1 and 100")
 			}
@@ -882,6 +903,11 @@ The status value is kept as it is because scripts depend on it.`,
 			return nil
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if all {
+				if err := a.checkProfileKey(); err != nil {
+					return err
+				}
+			}
 			cl, _, err := a.client()
 			if err != nil {
 				return err

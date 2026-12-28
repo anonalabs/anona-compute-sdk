@@ -54,7 +54,7 @@ Keys: ` + strings.Join(config.Keys, ", ") + `. The file is written with mode 060
 			if err != nil {
 				return err
 			}
-			f, err := config.Load(path)
+			f, err := a.loadConfig(path)
 			if err != nil {
 				return err
 			}
@@ -84,7 +84,7 @@ Keys: ` + strings.Join(config.Keys, ", ") + `. The file is written with mode 060
 			if err != nil {
 				return err
 			}
-			f, err := config.Load(path)
+			f, err := a.loadConfig(path)
 			if err != nil {
 				return err
 			}
@@ -114,7 +114,7 @@ Keys: ` + strings.Join(config.Keys, ", ") + `. The file is written with mode 060
 			if err != nil {
 				return err
 			}
-			f, err := config.Load(path)
+			f, err := a.loadConfig(path)
 			if err != nil {
 				return err
 			}

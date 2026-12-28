@@ -21,7 +21,7 @@ Flags:
   -h, --help                help for desktop
       --mode string         live (Anona relay) or novnc (E2B noVNC URL) (default "live")
       --screenshot string   save a PNG screenshot of the desktop to this file (starts the desktop if needed)
-      --view-only           with --vnc: view scope (the sandbox serves a view-only VNC server)
+      --view-only           the link or VNC session can watch the desktop but not control it
       --vnc string          serve the desktop as VNC on this local address (for example 127.0.0.1:5901)
 
 Global Flags:

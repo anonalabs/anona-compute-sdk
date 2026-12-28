@@ -121,6 +121,9 @@ compute.anonalabs.com) is refused, as every command refuses to send an Anona
 credential there: those variables may be set for E2B itself.`,
 		Args: noArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if withKey && cmd.Flags().Changed("org") {
+				return usageErr("--org cannot be used with --with-api-key: a key always acts on its own team, so leave --org out")
+			}
 			if err := a.loginHostCheck(withKey); err != nil {
 				return err
 			}
@@ -178,7 +181,7 @@ func (a *app) loginWithKey(verify bool) error {
 	if err != nil {
 		return err
 	}
-	f, err := config.Load(path)
+	f, err := a.loadConfig(path)
 	if err != nil {
 		return err
 	}
@@ -340,7 +343,7 @@ func (a *app) loginDevice(org string, noBrowser bool) error {
 	if err != nil {
 		return err
 	}
-	f, err := config.Load(path)
+	f, err := a.loadConfig(path)
 	if err != nil {
 		return err
 	}
@@ -433,7 +436,7 @@ profile (revoke the key itself in the dashboard).`,
 			if err != nil {
 				return err
 			}
-			f, err := config.Load(path)
+			f, err := a.loadConfig(path)
 			if err != nil {
 				return err
 			}

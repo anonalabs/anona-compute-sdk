@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -294,5 +296,50 @@ func TestNetworkWarningFallsBackWhenPolicyUnreadableAfter(t *testing.T) {
 	r := e.run("network", "isb", "--allow-out", "b.com")
 	if r.code != 0 || *puts != 1 || !strings.Contains(r.stderr, "warning: removed allowOut [a.com]") {
 		t.Errorf("exit %d puts %d stderr %q", r.code, *puts, r.stderr)
+	}
+}
+
+// A setting a running sandbox cannot change is refused with the gateway's
+// message and what to do about it.
+func TestNetworkUpdateFixedSetting(t *testing.T) {
+	e := newEnv(t)
+	id := e.srv.AddSandbox("base")
+	file := filepath.Join(t.TempDir(), "policy.json")
+	if err := os.WriteFile(file, []byte(`{"allowPublicTraffic": true}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r := e.run("network", id, "--network-file", file)
+	wantExit(t, r, 1)
+	if !strings.Contains(r.stderr, "can be turned off on a running sandbox but not on") ||
+		!strings.Contains(r.stderr, "Leave allowPublicTraffic and maskRequestHost out") {
+		t.Errorf("stderr %q", r.stderr)
+	}
+}
+
+// A --network-file with only allowPublicTraffic (or maskRequestHost) leaves the
+// outbound policy as it is, so the CLI does not warn that it replaces or
+// removed anything, even when the policy cannot be read; the API's own warning
+// is still shown.
+func TestNetworkIngressOnlyFileDoesNotWarnAboutRemovals(t *testing.T) {
+	srv, puts := netServerWith(t, netFake{
+		policy:      map[string]any{"allowOut": []string{"a.com"}},
+		getStatus:   http.StatusInternalServerError,
+		afterStatus: http.StatusInternalServerError,
+	})
+	e := newEnv(t)
+	e.extra["ANONA_COMPUTE_API_URL"] = srv.URL
+	for _, doc := range []string{`{"allowPublicTraffic": false}`, `{"allow_public_traffic": false, "maskRequestHost": ""}`} {
+		file := filepath.Join(t.TempDir(), "policy.json")
+		if err := os.WriteFile(file, []byte(doc), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		before := *puts
+		r := e.run("network", "isb", "--network-file", file)
+		if r.code != 0 || *puts != before+1 {
+			t.Fatalf("%s: exit %d puts %d\n%s", doc, r.code, *puts-before, r.stderr)
+		}
+		if strings.Contains(r.stderr, "replaces") || strings.Contains(r.stderr, "removed") {
+			t.Errorf("%s: warned about a replacement: %q", doc, r.stderr)
+		}
 	}
 }

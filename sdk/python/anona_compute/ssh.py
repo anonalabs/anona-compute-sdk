@@ -22,6 +22,7 @@ from urllib.parse import quote
 
 from e2b.exceptions import InvalidArgumentException
 
+from anona_compute._guard import refuses_unknown
 from anona_compute._http import post_json
 
 if TYPE_CHECKING:
@@ -89,6 +90,7 @@ class Ssh:
         self._sandbox_id = sandbox_id
         self._config = config
 
+    @refuses_unknown()
     def certificate(self, public_key: Union[str, os.PathLike]) -> SshCertificate:
         """Ask the gateway to sign ``public_key`` (a key string or a ``.pub`` path)."""
         body = post_json(

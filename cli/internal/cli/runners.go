@@ -13,7 +13,7 @@ import (
 // runnersEnabled reports whether Anona Runners (beta) is shown: the `runners` command group in help and
 // completion, and the three runners_* MCP tools. Runners is hidden until launch, so it is off unless
 // ANONA_ENABLE_RUNNERS=1. Hidden is only hidden: `anona-compute runners ...` still runs when typed, and the
-// gateway decides whether the routes exist (ANONA_RUNNERS). Launch by making this return true.
+// gateway decides whether the routes exist (ANONA_RUNNERS_MODE and its team list). Launch by making this return true.
 func (a *app) runnersEnabled() bool { return a.getenv("ANONA_ENABLE_RUNNERS") == "1" }
 
 func newRunnersCmd(a *app) *cobra.Command {

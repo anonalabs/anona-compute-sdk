@@ -54,6 +54,14 @@ func (o *execOpts) register(c *cobra.Command, standalone bool) {
 	f.DurationVar(&o.timeout, "cmd-timeout", 0, "stop waiting for the command after this long (0 = no limit)")
 }
 
+// checkTimeout refuses a negative --cmd-timeout, which would be no limit.
+func (o *execOpts) checkTimeout() error {
+	if o.timeout < 0 {
+		return usageErr("--cmd-timeout must not be negative: give a duration such as 30s, or 0 for no limit")
+	}
+	return nil
+}
+
 // stdinIgnoredWarning is printed when data may be waiting on stdin but -i
 // was not given: without it the command's stdin is empty.
 const stdinIgnoredWarning = "anona-compute: warning: stdin is not sent to the command without -i/--stdin; it reads an empty stdin\n"
@@ -461,6 +469,9 @@ and finally {"type":"exit","exit_code":N}.
 			return nil
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := o.checkTimeout(); err != nil {
+				return err
+			}
 			cl, s, err := a.client()
 			if err != nil {
 				return err
@@ -575,6 +586,12 @@ default) and prints a progress line on stderr each time it retries.
 			return nil
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := co.checkBlankFlags(a, cmd); err != nil {
+				return err
+			}
+			if err := eo.checkTimeout(); err != nil {
+				return err
+			}
 			if err := checkIdempotencyKey(co.idempotencyKey); err != nil {
 				return err
 			}
