@@ -39,6 +39,13 @@ class FakeGateway:
         # Canned errors: (path, status, body, headers), answered in order to
         # POSTs to that path before the normal handling resumes.
         self.faults: List[Tuple[str, int, Dict[str, Any], Dict[str, str]]] = []
+        # The next POST to each of these paths is handled (or not, when the value is False) and
+        # then the connection is closed without an answer.
+        self.cuts: Dict[str, bool] = {}
+        # Idempotency-Key of each keyed create, with the sandbox it made.
+        self.keys: Dict[str, str] = {}
+        # 409, 503, 504 or "drop": lose the answers of the next creates, after recording the sandbox.
+        self.lose: List[Any] = []
         # The team's plan; "free" refuses public ports.
         self.plan = "pro"
         gw = self
@@ -68,14 +75,46 @@ class FakeGateway:
                 if self.headers.get("X-API-Key") != API_KEY:
                     return self._send(401, {"code": 401, "message": "Invalid API key"})
                 parts = self.path.strip("/").split("/")
+                if self.path in gw.cuts:
+                    sb = gw.sandboxes.get(parts[-2])
+                    if gw.cuts.pop(self.path) and sb is not None:
+                        sb["state"] = "paused" if parts[-1] == "pause" else "running"
+                    self.close_connection = True
+                    return None
                 for i, (path, status, fbody, fheaders) in enumerate(gw.faults):
                     if path == self.path:
                         del gw.faults[i]
                         return self._send(status, fbody, fheaders)
                 if self.path == "/v2/sandboxes":
-                    sid = f"sbx{len(gw.sandboxes) + 1:04d}"
-                    gw.sandboxes[sid] = {"templateID": body.get("templateID", "base")}
+                    # gateway handlers/sandboxes/idempotent.go: a key seen before answers with its sandbox.
+                    key = self.headers.get("Idempotency-Key")
+                    sid = gw.keys.get(key) if key else None
+                    if sid is None:
+                        sid = f"sbx{len(gw.sandboxes) + 1:04d}"
+                        gw.sandboxes[sid] = {"templateID": body.get("templateID", "base")}
+                        if key:
+                            gw.keys[key] = sid
+                    lose = gw.lose.pop(0) if gw.lose else None
+                    if lose == "drop":
+                        self.send_response(201)
+                        self.send_header("Content-Type", "application/json")
+                        self.send_header("Content-Length", "1000")
+                        self.end_headers()
+                        self.wfile.write(b"{")
+                        self.close_connection = True
+                        return None
+                    if lose:
+                        headers = {"Should-Retry": "true", "Retry-After": "0"}
+                        body = {"code": lose, "message": f"lost {lose}"}
+                        if lose == 409:
+                            body["error_code"] = "idempotency_in_progress"
+                        return self._send(lose, body, headers)
                     return self._send(201, gw.sandbox_json(sid))
+                if parts[0] == "sandboxes" and len(parts) == 3 and parts[2] == "pause":
+                    if parts[1] not in gw.sandboxes:
+                        return self._send(404, {"code": 404, "message": "sandbox not found"})
+                    gw.sandboxes[parts[1]]["state"] = "paused"
+                    return self._send(204, None)
                 if parts[0] == "sandboxes" and len(parts) == 3 and parts[2] == "timeout":
                     return self._send(204 if parts[1] in gw.sandboxes else 404, None)
                 if parts[0] == "sandboxes" and len(parts) == 3 and parts[2] == "fork":
@@ -196,6 +235,14 @@ class FakeGateway:
                     return self._send(200, gw.access_json(parts[2]))
                 if self.path.split("?")[0] == "/snapshots":
                     return self._send(200, [gw.snapshot_json(s) for s in gw.snapshots])
+                # GET /sandboxes/{id} and GET /v2/sandboxes, answered as the
+                # gateway does, Anona extensions included (securityNotice).
+                if parts[0] == "sandboxes" and len(parts) == 2:
+                    if parts[1] not in gw.sandboxes:
+                        return self._send(404, {"code": 404, "message": "sandbox not found"})
+                    return self._send(200, gw.detail_json(parts[1]))
+                if self.path.split("?")[0] == "/v2/sandboxes":
+                    return self._send(200, [gw.listed_json(s) for s in gw.sandboxes])
                 return self._send(404, {"code": 404, "message": "not found"})
 
             def do_PUT(self) -> None:  # noqa: N802
@@ -284,7 +331,9 @@ class FakeGateway:
         return sum(1 for m, p, _, _ in self.requests if m == "POST" and p == path)
 
     def sandbox_json(self, sid: str) -> Dict[str, Any]:
+        traffic = self.sandboxes[sid].get("trafficToken")
         return {
+            **({"trafficAccessToken": traffic} if traffic else {}),
             "sandboxID": sid,
             "templateID": self.sandboxes[sid]["templateID"],
             "clientID": "client",
@@ -292,6 +341,31 @@ class FakeGateway:
             "envdAccessToken": "envd-token",
             "domain": "sbx.compute.anonalabs.com",
         }
+
+    def listed_json(self, sid: str) -> Dict[str, Any]:
+        sb = self.sandboxes[sid]
+        out = {
+            "sandboxID": sid,
+            "templateID": sb["templateID"],
+            "clientID": "client",
+            "startedAt": "2026-12-28T10:00:00Z",
+            "endAt": "2026-12-28T10:05:00Z",
+            "cpuCount": 2,
+            "memoryMB": 2048,
+            "diskSizeMB": 1024,
+            "state": sb.get("state", "running"),
+            "envdVersion": "0.2.0",
+            "pausedRetentionSeconds": None,
+            "expiresAt": None,
+        }
+        if sb.get("securityNotice"):
+            out["securityNotice"] = sb["securityNotice"]
+        return out
+
+    def detail_json(self, sid: str) -> Dict[str, Any]:
+        out = self.listed_json(sid)
+        out.update({"envdAccessToken": "envd-token", "domain": "sbx.compute.anonalabs.com", "allowInternetAccess": None})
+        return out
 
     def access_json(self, sid: str) -> Dict[str, Any]:
         sb = self.sandboxes[sid]

@@ -40,7 +40,9 @@ export class FakeGateway {
   readonly faults: Fault[] = [];
   readonly revoked: string[] = [];
   /** endAt is null for a sandbox without a deadline, as in the gateway's table. */
-  readonly sandboxes = new Map<string, { templateID: string; endAt: Date | null; publicPorts?: number[]; name?: string; allowPublicTraffic?: boolean }>();
+  readonly sandboxes = new Map<string, { templateID: string; endAt: Date | null; publicPorts?: number[]; name?: string; allowPublicTraffic?: boolean; state?: string; trafficToken?: string }>();
+  /** The next POST to each of these paths is handled, or not when `applies` is false, and then the connection is dropped. */
+  readonly cuts = new Map<string, { applies: boolean }>();
   /** Bodies of PUT /sandboxes/{id}/network, in order. */
   readonly networkUpdates: { id: string; body: unknown }[] = [];
   /** The team's plan; "free" refuses public ports. */
@@ -82,6 +84,7 @@ export class FakeGateway {
       clientID: "client",
       envdVersion: "0.2.0",
       envdAccessToken: "envd-token",
+      ...(this.sandboxes.get(id)?.trafficToken && { trafficAccessToken: this.sandboxes.get(id)!.trafficToken }),
       domain: "sbx.compute.anonalabs.com",
     };
   }
@@ -107,6 +110,11 @@ export class FakeGateway {
     this.sandboxes.set(id, { templateID, endAt: this.deadline(timeout) });
     return id;
   }
+
+  /** Idempotency-Key of each keyed create, with the sandbox it made. */
+  keys = new Map<string, string>();
+  /** Lose the answers of the next creates, after the sandbox is recorded. */
+  lose: (409 | 503 | 504 | "drop")[] = [];
 
   /** Named snapshots, by id. */
   snapshots = new Map<string, { name: string | null; source: string }>();
@@ -207,11 +215,19 @@ export class FakeGateway {
         ...this.sandboxJson(parts[1] ?? ""),
         startedAt: now,
         endAt: sbx.endAt === null ? NO_DEADLINE : sbx.endAt.toISOString(),
-        state: "running",
+        state: sbx.state ?? "running",
         cpuCount: 2,
         memoryMB: 1024,
         diskSizeMB: 4096,
       });
+    }
+    const cut = this.cuts.get(path);
+    if (cut) {
+      this.cuts.delete(path);
+      const sbx = this.sandboxes.get(parts[parts.length - 2] ?? "");
+      if (sbx && cut.applies) sbx.state = path.endsWith("/pause") ? "paused" : "running";
+      req.socket.destroy();
+      return;
     }
     const fault = this.faults.findIndex((f) => f.path === path);
     if (fault >= 0) {
@@ -222,7 +238,21 @@ export class FakeGateway {
       // create.go: the v2 create takes a timeout of at least 1 s, or -1.
       const timeout = body?.timeout ?? 300;
       if (this.badTimeout(timeout, 1)) return this.send(res, 400, { code: 400, message: "timeout must be >= 1, or -1 for no limit" });
-      const id = this.newSandbox(String(body?.templateID ?? "base"), timeout as number);
+      // idempotent.go: a key seen before answers with its sandbox.
+      const key = req.headers["idempotency-key"] as string | undefined;
+      const id = (key && this.keys.get(key)) || this.newSandbox(String(body?.templateID ?? "base"), timeout as number);
+      if (key) this.keys.set(key, id);
+      const lose = this.lose.shift();
+      if (lose === "drop") {
+        res.writeHead(201, { "Content-Type": "application/json", "Content-Length": "1000" });
+        res.write("{", () => req.socket.destroy());
+        return;
+      }
+      if (lose) {
+        const headers = { "Should-Retry": "true", "Retry-After": "0" };
+        const error_code = lose === 409 ? "idempotency_in_progress" : undefined;
+        return this.send(res, lose, { code: lose, error_code, message: `lost ${lose}` }, headers);
+      }
       return this.send(res, 201, this.sandboxJson(id));
     }
     if (parts[0] === "v2" && parts[1] === "sandboxes" && parts[3] === "connect") {
@@ -234,6 +264,12 @@ export class FakeGateway {
         sbx.endAt = this.deadline(body.timeout as number);
       }
       return this.send(res, 201, this.sandboxJson(id));
+    }
+    if (parts[0] === "sandboxes" && parts.length === 3 && parts[2] === "pause") {
+      const sbx = this.sandboxes.get(parts[1] ?? "");
+      if (!sbx) return this.send(res, 404, { code: 404, message: "sandbox not found" });
+      sbx.state = "paused";
+      return this.send(res, 204);
     }
     if (parts[0] === "sandboxes" && parts.length === 3 && parts[2] === "timeout") {
       // lifecycle.go setTimeout: 0 or more seconds (0 ends it now), or -1. 204.

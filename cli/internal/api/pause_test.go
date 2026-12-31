@@ -24,7 +24,7 @@ func TestPauseSandboxConflict(t *testing.T) {
 	}{
 		{"already paused", `{"code":409,"message":"sandbox \"sbx\" is already paused"}`, "paused", true, false, "", 1},
 		{"spot refusal", `{"code":409,"error_code":"spot_not_pausable","message":"sandbox \"sbx\" is a spot sandbox and cannot be paused"}`, "running", false, true, "spot_not_pausable", 0},
-		{"pausing", `{"code":409,"error_code":"sandbox_pausing","message":"sandbox \"sbx\" is being paused"}`, "running", false, true, "sandbox_pausing", 0},
+		{"pausing", `{"code":409,"error_code":"sandbox_pausing","message":"sandbox \"sbx\" is being paused"}`, "running", false, true, "sandbox_pausing", 1},
 		{"no code, not paused", `{"code":409,"message":"sandbox \"sbx\" cannot be paused"}`, "running", false, true, "", 1},
 	}
 	for _, tc := range cases {

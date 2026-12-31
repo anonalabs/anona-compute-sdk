@@ -1555,6 +1555,10 @@ func (s *server) forkSandbox(ctx context.Context, _ *mcp.CallToolRequest, in for
 	res, err := s.cfg.API.ForkSandbox(api.WithIdempotencyKey(ctx, key), in.SandboxID, int32(count), &t)
 	if err != nil {
 		s.forgetIfGone(in.SandboxID, err)
+		if api.IsCapacity(err) {
+			err = fmt.Errorf("no room on the server of %s, the only place its copies can start; no copy was made, "+
+				"and %s is untouched and still running. Try again later: %w", in.SandboxID, in.SandboxID, err)
+		}
 		return nil, forkOut{}, keyedErr(err, key, in.IdempotencyKey != "")
 	}
 	out := forkOut{Source: in.SandboxID, Forks: []forkEntry{}, IdempotencyKey: key}

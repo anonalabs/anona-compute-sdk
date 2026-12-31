@@ -1,5 +1,5 @@
 /**
- * Wait for capacity: retry a sandbox create or connect while the API says to.
+ * Wait for capacity: retry a sandbox create, connect or fork while the API says to.
  *
  * When every host is full the API answers a create with `503`,
  * `Should-Retry: true` and `Retry-After` while it starts another host, which
@@ -13,6 +13,12 @@
  * answer from something in front of the API, after which a sandbox may
  * already have started) and every plan limit (`403` / `429`
  * `plan_limit_exceeded`), is thrown at once.
+ *
+ * A create or fork carries an `Idempotency-Key`, so sending it again cannot make
+ * a second sandbox. For these, any answer marked `Should-Retry: true` is
+ * retried, whatever its status (a `504`, or `409` while the first attempt has
+ * not finished), within the same deadline. If the deadline passes, the error
+ * thrown carries that key, as `idempotencyKey` and in its message.
  *
  * The e2b SDK's errors carry no response headers, so the headers are read
  * from Node's `undici:request:headers` diagnostics channel, which every fetch
@@ -30,6 +36,12 @@ import { toTypedError } from "./errors.js";
 
 /** Milliseconds a create or connect keeps retrying by default. */
 export const DEFAULT_WAIT_FOR_CAPACITY_MS = 600_000;
+
+/**
+ * Milliseconds a fork keeps retrying by default. A copy can only start on its source's server, so no host being
+ * added makes room for it, only another sandbox there ending; a long silent wait reads as a hang.
+ */
+export const DEFAULT_FORK_WAIT_FOR_CAPACITY_MS = 120_000;
 
 /**
  * Environment variable with the default wait, the same one the CLI reads:
@@ -51,7 +63,7 @@ export interface CapacityWaitInfo {
   elapsedMs: number;
   /** Milliseconds left before the wait gives up. */
   remainingMs: number;
-  /** HTTP status of the refusal (503). */
+  /** HTTP status of the refusal (503; a create or fork also retries others). */
   status: number;
   /** The error the try failed with. */
   error: unknown;
@@ -59,7 +71,7 @@ export interface CapacityWaitInfo {
 
 export type OnCapacityWait = (info: CapacityWaitInfo) => void;
 
-/** Options of `Sandbox.create` and `Sandbox.connect` for the capacity wait. */
+/** Options of `Sandbox.create`, `Sandbox.connect` and `Sandbox.fork` for the capacity wait. */
 export interface CapacityWaitOpts {
   /**
    * How long, in milliseconds, a create or connect keeps retrying while the
@@ -103,12 +115,12 @@ export function parseDurationMs(value: string | undefined): number | undefined {
   return parts.reduce((sum, p) => sum + Number(p[1]) * (UNIT_MS[p[2] ?? "s"] ?? 0), 0);
 }
 
-/** The wait for one call: the option, else `configure()`, else the environment, else 10 minutes. */
-export function resolveWaitMs(perCall?: number): number {
+/** The wait for one call: the option, else `configure()`, else the environment, else `fallback` (10 minutes, 2 for a fork). */
+export function resolveWaitMs(perCall?: number, fallback: number = DEFAULT_WAIT_FOR_CAPACITY_MS): number {
   if (perCall !== undefined) return checkWait(perCall);
   if (defaults.waitForCapacityMs !== undefined) return defaults.waitForCapacityMs;
   const env = typeof process === "undefined" ? undefined : process.env[CAPACITY_WAIT_ENV];
-  return parseDurationMs(env) ?? DEFAULT_WAIT_FOR_CAPACITY_MS;
+  return parseDurationMs(env) ?? fallback;
 }
 
 /** The last response seen by the requests of one attempt. */
@@ -212,8 +224,8 @@ function typed(error: unknown, c: Capture): unknown {
   }
 }
 
-function retryable(c: Capture): boolean {
-  return c.status === 503 && (c.shouldRetry ?? "").trim().toLowerCase() === "true";
+function retryable(c: Capture, keyed: boolean): boolean {
+  return (keyed || c.status === 503) && (c.shouldRetry ?? "").trim().toLowerCase() === "true";
 }
 
 /** `Retry-After` held between 1 and 30 seconds, with up to 10% jitter. */
@@ -249,13 +261,54 @@ export const clock = {
  * limit or a rate limit is thrown as its typed error (`./errors.ts`), any
  * other error unchanged.
  * `signal` (the caller's) cancels a wait in progress.
+ * `key`: the `Idempotency-Key` the call carries, if any; with one, any status
+ * marked `Should-Retry: true` is retried.
  */
 export async function withCapacityWait<T>(
   what: string,
   opts: (CapacityWaitOpts & { signal?: AbortSignal; logger?: Logger }) | undefined,
   attempt: () => Promise<T>,
+  key?: string,
 ): Promise<T> {
-  const budget = resolveWaitMs(opts?.waitForCapacityMs);
+  try {
+    return await waitLoop(what, opts, attempt, key);
+  } catch (error) {
+    // With a key, whatever is thrown carries it: with the wait off, after an answer that settles nothing, or
+    // after no answer at all (a dropped connection or a timeout).
+    throw key === undefined ? error : withKey(error, key);
+  }
+}
+
+/**
+ * `error` with the call's `Idempotency-Key`, as `idempotencyKey` and in its message, so that the same call can
+ * be sent again. Never another object: a fetch `TypeError` or a timeout's `DOMException` stays what it is.
+ * `defineProperty`, because a `DOMException`'s `message` is a getter that plain assignment throws on.
+ */
+export function withKey(error: unknown, key: string): unknown {
+  if (!(error instanceof Error) || (error as { idempotencyKey?: unknown }).idempotencyKey === key) return error;
+  try {
+    Object.defineProperty(error, "idempotencyKey", { value: key, enumerable: true, writable: true, configurable: true });
+    Object.defineProperty(error, "message", {
+      value: `${error.message} (Idempotency-Key: ${key})`,
+      writable: true,
+      configurable: true,
+    });
+  } catch {
+    // A frozen error is thrown as it is.
+  }
+  return error;
+}
+
+async function waitLoop<T>(
+  what: string,
+  opts: (CapacityWaitOpts & { signal?: AbortSignal; logger?: Logger }) | undefined,
+  attempt: () => Promise<T>,
+  key: string | undefined,
+): Promise<T> {
+  const budget = resolveWaitMs(
+    opts?.waitForCapacityMs,
+    what === "sandbox fork" ? DEFAULT_FORK_WAIT_FOR_CAPACITY_MS : DEFAULT_WAIT_FOR_CAPACITY_MS,
+  );
   const onWait = opts?.onCapacityWait ?? defaults.onCapacityWait;
   if (!install() || !store) return attempt();
   const als = store;
@@ -265,7 +318,7 @@ export async function withCapacityWait<T>(
     try {
       return await als.run(capture, attempt);
     } catch (error) {
-      if (budget <= 0 || !retryable(capture) || opts?.signal?.aborted) throw typed(error, capture);
+      if (budget <= 0 || !retryable(capture, key !== undefined) || opts?.signal?.aborted) throw typed(error, capture);
       const elapsedMs = clock.now() - start;
       const remainingMs = budget - elapsedMs;
       if (remainingMs <= 0) throw typed(error, capture);

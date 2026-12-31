@@ -567,7 +567,7 @@ JSON output:
 	pf.BoolVarP(&a.verbose, "verbose", "v", false, "verbose output on stderr")
 	a.reqTimeout.d = defaultRequestTimeout
 	pf.Var(&a.reqTimeout, "request-timeout", "timeout for each non-streaming request, 0 = none (create, pause, resume and fork: "+
-		defaultLifecycleTimeout.String()+" unless set; streams and uploads are never cut off)")
+		defaultLifecycleTimeout.String()+" unless set; the limit applies to each attempt, not the whole command; streams and uploads are never cut off)")
 
 	root.AddCommand(
 		newVersionCmd(a),

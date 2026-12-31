@@ -221,7 +221,7 @@ Internet access is set at creation only (`create_sandbox`'s `internet`, or `--no
 Every call goes to the API with your credential, so your organization,
 role and API key scope decide what works: another organization's
 sandbox is "not found", and a key without `sandboxes:use` cannot run commands.
-A viewer (and `--read-only`) gets only these ten read-only tools: `whoami`, `list_sandboxes`, `get_sandbox`,
+A viewer (and `--read-only`) gets only these 10 read-only tools: `whoami`, `list_sandboxes`, `get_sandbox`,
 `list_snapshots`, `list_templates`, `get_sandbox_logs`, `get_sandbox_metrics`, `get_usage`, `help_request_status`
 and view-only `get_live_view_url`. Background process output is kept by the MCP server
 process (last 4 MiB per stream), so it is lost when the agent restarts it.

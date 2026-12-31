@@ -82,10 +82,20 @@ That copy is not guarded: an `E2B_*` host variable set after the call is read by
 `size` is `small` (1 vCPU, 2 GiB, 10 GiB disk), `medium` (2, 4 GiB, 20 GiB), `large` (4, 8 GiB, 40 GiB) or `xl` (8, 16 GiB, 80 GiB). Without it a sandbox runs at the smallest size its template allows.
 
 When every host is full the API answers `503` with `Should-Retry: true` while it starts another.
-`Sandbox.create` and `Sandbox.connect` then wait and retry after each `Retry-After` (held between
+`Sandbox.create`, `Sandbox.connect` and `fork` then wait and retry after each `Retry-After` (held between
 1 and 30 s) for up to 10 minutes: `wait_for_capacity=` (seconds) and `on_capacity_wait=` per call
 or in `configure()`, or `ANONA_COMPUTE_CAPACITY_WAIT`; `0` turns it off. Each wait is logged at
-`INFO` on the `anona_compute` logger. Other errors, plan limits included, are raised at once.
+`INFO` on the `anona_compute` logger. Other errors, plan limits included, are raised at once. A fork waits 2 minutes by default instead: a copy can only start on the
+server its source runs on, so only another sandbox there ending makes room. When the wait runs out
+the last `503` is raised; nothing was forked, and the source is untouched and still running.
+`create` and `fork` send an `Idempotency-Key` for you (your own is kept), so a
+retry cannot make a second sandbox, and they also retry any other answer marked `Should-Retry: true`.
+
+Timeouts: `pause`, `connect` (which resumes), `create` and `fork` get a request timeout of 6 minutes unless
+you set `request_timeout` (other calls keep 60 s). If the connection of a `pause` or `connect` is cut, the
+SDK reads the sandbox's state for up to 30 s and succeeds if the sandbox is paused or running. A pause is never
+sent again; a connect that did take effect is sent once more, for the `traffic_access_token` that ports of a
+private sandbox need. If that fails too, the sandbox is returned without the token; connect again for it.
 
 Errors: a plan limit and a rate limit both can be `429`, but only one is fixed by waiting.
 

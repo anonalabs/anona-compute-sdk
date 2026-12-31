@@ -24,6 +24,7 @@ from e2b.connection_config import ApiParams
 from anona_compute._extras import HelpRollbackMixin
 from anona_compute._guard import TTL_ALIASES, SettingsGuardMixin, guard_instance_methods, refuses_unknown
 from anona_compute.access import AccessMixin
+from anona_compute._lifecycle import LifecycleMixin
 from anona_compute._wait import CapacityWaitMixin
 from anona_compute.idle import IdlePause
 from anona_compute.live import MAX_TTL, Live
@@ -32,7 +33,7 @@ from anona_compute.ssh import Ssh
 from anona_compute.tailscale import tailscale_metadata, without_tailscale
 
 
-class Sandbox(e2b_desktop.Sandbox, SettingsGuardMixin, CapacityWaitMixin, HelpRollbackMixin, AccessMixin):
+class Sandbox(e2b_desktop.Sandbox, SettingsGuardMixin, LifecycleMixin, CapacityWaitMixin, HelpRollbackMixin, AccessMixin):
     """``e2b_desktop.Sandbox`` with ``live``, ``ssh``, ``idle_pause``, ``live_url()``, ``help`` /
     ``ask_for_help``, ``rollback``, preview links, public ports, ``rename`` and ``create(size=, tailscale=)``, as on ``anona_compute.Sandbox``.
 

@@ -1,4 +1,4 @@
-"""Wait for capacity: retry a sandbox create or connect while the API says to.
+"""Wait for capacity: retry a sandbox create, connect or fork while the API says to.
 
 When every host is full the API answers a create with ``503``,
 ``Should-Retry: true`` and ``Retry-After`` while it starts another host, which
@@ -12,6 +12,12 @@ including a ``503`` with ``Should-Retry: false`` or without the header (an
 answer from something in front of the API, after which a sandbox may already
 have started) and every plan limit (``403`` / ``429`` ``plan_limit_exceeded``),
 is raised at once.
+
+A create or fork carries an ``Idempotency-Key``, so sending it again cannot make
+a second sandbox. For these, any answer marked ``Should-Retry: true`` is
+retried, whatever its status (a ``504``, or ``409`` while the first attempt has
+not finished), within the same deadline. If the deadline passes, the error
+raised carries that key, as ``idempotency_key`` and in its message.
 
 The E2B SDK's exceptions carry neither the response headers nor the body's
 ``error_code``, so ``install()`` wraps the function that builds them,
@@ -38,6 +44,12 @@ from anona_compute import errors
 DEFAULT_WAIT_FOR_CAPACITY = 600.0
 """Seconds a create or connect keeps retrying by default: long enough for a
 host to start (about 2 to 4 minutes) with room to spare."""
+
+DEFAULT_FORK_WAIT_FOR_CAPACITY = 120.0
+"""Seconds a fork keeps retrying by default. A copy can only start on its
+source's server, so no host being added makes room for it, only another sandbox
+there ending; a long silent wait reads as a hang. ``wait_for_capacity``,
+``configure()`` and the environment variable set it as they set every wait."""
 
 WAIT_ENV = "ANONA_COMPUTE_CAPACITY_WAIT"
 """Environment variable with the default wait, the same one the CLI reads:
@@ -66,7 +78,7 @@ class CapacityWait:
     remaining: float
     """Seconds left before the wait gives up."""
     status: int
-    """HTTP status of the refusal (503)."""
+    """HTTP status of the refusal (503; a create or fork also retries others)."""
     error_code: Optional[str]
     """The API's ``error_code``, e.g. ``sandbox_capacity_unavailable``."""
     message: str
@@ -86,9 +98,9 @@ class Refusal:
     error_code: Optional[str]
     message: str
 
-    @property
-    def retryable(self) -> bool:
-        return self.status == 503 and (self.should_retry or "").strip().lower() == "true"
+    def retryable(self, keyed: bool = False) -> bool:
+        """``keyed``: the call carries an ``Idempotency-Key``, so any status will do."""
+        return (keyed or self.status == 503) and (self.should_retry or "").strip().lower() == "true"
 
 
 _defaults: dict[str, Any] = {"wait": None, "on_wait": None}
@@ -123,9 +135,9 @@ def parse_duration(value: str) -> Optional[float]:
     return sum(float(n) * _UNIT[u] for n, u in parts)
 
 
-def resolve_wait(per_call: Optional[float]) -> float:
+def resolve_wait(per_call: Optional[float], default: float = DEFAULT_WAIT_FOR_CAPACITY) -> float:
     """The wait for one call: the argument, else ``configure()``, else the
-    environment, else 10 minutes."""
+    environment, else ``default`` (10 minutes, 2 for a fork)."""
     if per_call is not None:
         if per_call < 0:
             raise ValueError("wait_for_capacity must be 0 or more seconds")
@@ -133,7 +145,7 @@ def resolve_wait(per_call: Optional[float]) -> float:
     if _defaults["wait"] is not None:
         return _defaults["wait"]
     env = parse_duration(os.environ.get(WAIT_ENV, ""))
-    return DEFAULT_WAIT_FOR_CAPACITY if env is None else env
+    return default if env is None else env
 
 
 def resolve_on_wait(per_call: Optional[OnCapacityWait]) -> Optional[OnCapacityWait]:
@@ -245,17 +257,52 @@ _random: Callable[[], float] = random.random
 T = TypeVar("T")
 
 
+def with_key(err: BaseException, key: str) -> None:
+    """Name the call's ``Idempotency-Key`` on ``err``, as ``idempotency_key`` and
+    in its message, so that the same call can be sent again. The type is never
+    changed: an E2B error, an ``httpx`` transport error or anything else."""
+    if getattr(err, "idempotency_key", None) == key:
+        return
+    try:
+        err.idempotency_key = key  # type: ignore[attr-defined]
+        note = f"Idempotency-Key: {key}"
+        if len(err.args) == 1 and isinstance(err.args[0], str):
+            err.args = (f"{err.args[0]} ({note})",)
+        else:  # args that are not one message (OSError's errno, say) stay as they are
+            err.add_note(note)
+    except Exception:  # never let the annotation change what is raised
+        pass
+
+
 def call(
     fn: Callable[[], T],
     *,
     what: str,
     wait: Optional[float] = None,
     on_wait: Optional[OnCapacityWait] = None,
+    key: Optional[str] = None,
 ) -> T:
     """Run ``fn``, retrying while it raises a ``503`` marked ``Should-Retry:
-    true``, until ``wait`` seconds have passed. The last error is raised
-    unchanged once the wait runs out."""
-    budget = resolve_wait(wait)
+    true`` (with ``key``, the call's ``Idempotency-Key``: any status so marked), until ``wait`` seconds have passed. The last error is raised
+    once the wait runs out. With ``key``, whatever is raised carries it (``with_key``):
+    with the wait off, after an answer that settles nothing, or after no answer at all."""
+    try:
+        return _call(fn, what=what, wait=wait, on_wait=on_wait, key=key)
+    except Exception as err:
+        if key is not None:
+            with_key(err, key)
+        raise
+
+
+def _call(
+    fn: Callable[[], T],
+    *,
+    what: str,
+    wait: Optional[float],
+    on_wait: Optional[OnCapacityWait],
+    key: Optional[str],
+) -> T:
+    budget = resolve_wait(wait, DEFAULT_FORK_WAIT_FOR_CAPACITY if what == "sandbox fork" else DEFAULT_WAIT_FOR_CAPACITY)
     callback = resolve_on_wait(on_wait)
     if budget <= 0:
         return fn()
@@ -266,7 +313,7 @@ def call(
             return fn()
         except Exception as err:
             r = refusal_of(err)
-            if r is None or not r.retryable:
+            if r is None or not r.retryable(key is not None):
                 raise
             elapsed = _monotonic() - start
             remaining = budget - elapsed

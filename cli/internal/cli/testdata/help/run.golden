@@ -5,7 +5,8 @@ see anona-compute usage.
 
 When the server has no capacity yet (a host is starting, or the sandbox
 server is waking), the create waits up to --capacity-wait (10 minutes by
-default) and prints a progress line on stderr each time it retries.
+default) and prints a line on stderr when it starts waiting and about once a
+minute after that.
 
 Exit codes:
   0    success
@@ -56,5 +57,5 @@ Global Flags:
       --json                       JSON output on stdout (same as -o json)
   -o, --output string              output format: text or json (default "text")
       --profile string             config profile to use (env ANONA_COMPUTE_PROFILE; default "default")
-      --request-timeout duration   timeout for each non-streaming request, 0 = none (create, pause, resume and fork: 3m0s unless set; streams and uploads are never cut off) (default 1m0s)
+      --request-timeout duration   timeout for each non-streaming request, 0 = none (create, pause, resume and fork: 3m0s unless set; the limit applies to each attempt, not the whole command; streams and uploads are never cut off) (default 1m0s)
   -v, --verbose                    verbose output on stderr

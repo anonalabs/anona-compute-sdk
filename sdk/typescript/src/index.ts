@@ -21,6 +21,7 @@ export {
 export { ANONA_NETWORK_KEYS, E2B_NETWORK_KEYS, type AnonaIngressUpdate, type AnonaNetworkUpdate } from "./network.js";
 export {
   CAPACITY_WAIT_ENV,
+  DEFAULT_FORK_WAIT_FOR_CAPACITY_MS,
   DEFAULT_WAIT_FOR_CAPACITY_MS,
   type CapacityWaitInfo,
   type CapacityWaitOpts,
@@ -71,7 +72,7 @@ export {
 // module is complete. To launch, export runners and its types (Installation, InstallationList,
 // ListJobsOpts, RunnerJob, RunnerJobPage, RunnerJobStatus) from "./runners.js" here again.
 export { ROLLBACK_TIMEOUT_MS, type RollbackOpts, type RollbackResult } from "./rollback.js";
-export { Sandbox, type AnonaSandboxConnectOpts, type AnonaSandboxOpts } from "./sandbox.js";
+export { Sandbox, type AnonaSandboxConnectOpts, type AnonaSandboxForkOpts, type AnonaSandboxOpts } from "./sandbox.js";
 export { SIZES, SIZE_METADATA_KEY, parseSize, withSize, type SandboxSize } from "./size.js";
 export {
   TAILSCALE_IP_METADATA_KEY,
