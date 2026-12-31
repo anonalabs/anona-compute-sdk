@@ -10,15 +10,18 @@ reuse it. If the outcome is still unknown when the command gives up, it says
 so and prints the key: rerun the same command with --idempotency-key KEY to
 get the same forks instead of new ones.
 
-When the server has no capacity yet (a host is starting, or the sandbox
-server is waking), a fork waits up to --capacity-wait (10 minutes by default)
-and prints a progress line on stderr each time it retries.
+A copy can only start on the server its source runs on. When that server has
+no room, a fork waits up to --capacity-wait (2 minutes by default, shorter than
+a create's, because only another sandbox there ending makes room) and prints a
+line on stderr when it starts waiting and about once a minute after that. If
+the wait runs out, nothing was forked and the source is untouched and still
+running.
 
 Usage:
   anona-compute fork SANDBOX_ID [flags]
 
 Flags:
-      --capacity-wait duration   how long a fork waits while the server has no capacity yet, e.g. a host is starting (0 = do not wait; env ANONA_COMPUTE_CAPACITY_WAIT, a duration or seconds) (default 10m0s)
+      --capacity-wait duration   how long a fork waits while the server has no capacity yet, e.g. a host is starting (0 = do not wait; env ANONA_COMPUTE_CAPACITY_WAIT, a duration or seconds) (default 2m0s)
       --count int                number of forks (1-20) (default 1)
   -h, --help                     help for fork
       --idempotency-key string   send this idempotency key (1-255 of a-z, 0-9 and -) instead of a new one; after an outcome the command reported as unknown, rerun with the key it printed to get the same forks instead of new ones
@@ -30,5 +33,5 @@ Global Flags:
       --json                       JSON output on stdout (same as -o json)
   -o, --output string              output format: text or json (default "text")
       --profile string             config profile to use (env ANONA_COMPUTE_PROFILE; default "default")
-      --request-timeout duration   timeout for each non-streaming request, 0 = none (create, pause, resume and fork: 3m0s unless set; streams and uploads are never cut off) (default 1m0s)
+      --request-timeout duration   timeout for each non-streaming request, 0 = none (create, pause, resume and fork: 3m0s unless set; the limit applies to each attempt, not the whole command; streams and uploads are never cut off) (default 1m0s)
   -v, --verbose                    verbose output on stderr

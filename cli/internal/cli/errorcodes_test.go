@@ -153,8 +153,8 @@ func TestListDoesNotWaitForCapacity(t *testing.T) {
 	}
 }
 
-// fork starts sandboxes, so it waits for capacity like create, with the
-// same progress line on stderr.
+// fork starts sandboxes, so it waits for capacity like create. Its line says
+// that it waits for room on its source's server, once inside the minute.
 func TestForkWaitsForCapacityWithProgress(t *testing.T) {
 	e := newEnv(t)
 	id := e.srv.AddSandbox("base")
@@ -164,8 +164,42 @@ func TestForkWaitsForCapacityWithProgress(t *testing.T) {
 	if ids := strings.Fields(r.stdout); len(ids) != 1 {
 		t.Fatalf("stdout = %q, want one fork", r.stdout)
 	}
-	if n := strings.Count(r.stderr, "waiting for capacity:"); n != 5 {
-		t.Errorf("progress lines = %d, want 5; stderr: %s", n, r.stderr)
+	const line = "no room on this sandbox's server right now, still trying for up to"
+	if n := strings.Count(r.stderr, line); n != 1 {
+		t.Errorf("progress lines = %d, want 1; stderr: %s", n, r.stderr)
+	}
+	if !strings.Contains(r.stderr, "stop with Ctrl+C or set --capacity-wait") {
+		t.Errorf("progress does not say how to stop: %s", r.stderr)
+	}
+}
+
+// When a fork's wait runs out, the error says nothing was forked and the
+// source is untouched and still running.
+func TestForkCapacityWaitRunsOut(t *testing.T) {
+	e := newEnv(t)
+	id := e.srv.AddSandbox("base")
+	e.srv.InjectFault(fakee2b.Fault{Method: "POST", Path: "/sandboxes/" + id + "/fork", Status: 503, Times: 100, Body: capacityBody,
+		Header: map[string]string{"Should-Retry": "true", "Retry-After": "1"}})
+	r := e.run("fork", id, "--capacity-wait", "2s")
+	wantExit(t, r, 1)
+	for _, want := range []string{"no fork was made", id + " is untouched and still running", "after waiting 2s", "--capacity-wait"} {
+		if !strings.Contains(r.stderr, want) {
+			t.Errorf("stderr lacks %q: %s", want, r.stderr)
+		}
+	}
+	if strings.TrimSpace(r.stdout) != "" {
+		t.Errorf("stdout = %q, want nothing", r.stdout)
+	}
+}
+
+// A fork waits 2 minutes by default, a create 10; the variable sets both.
+func TestForkCapacityWaitDefault(t *testing.T) {
+	e := newEnv(t)
+	for cmd, want := range map[string]string{"fork": "2m0s", "create": "10m0s"} {
+		r := e.must(cmd, "--help")
+		if !strings.Contains(r.stdout, "--capacity-wait duration") || !strings.Contains(r.stdout, "(default "+want+")") {
+			t.Errorf("%s --help: want default %s:\n%s", cmd, want, r.stdout)
+		}
 	}
 }
 
@@ -176,8 +210,8 @@ func TestRunWaitsForCapacityWithProgress(t *testing.T) {
 	e.srv.InjectFault(fakee2b.Fault{Method: "POST", Path: "/v2/sandboxes", Status: 503, Times: 5, Body: capacityBody,
 		Header: map[string]string{"Should-Retry": "true", "Retry-After": "1"}})
 	r := e.must("run", "--", "true")
-	if n := strings.Count(r.stderr, "waiting for capacity:"); n != 5 {
-		t.Errorf("progress lines = %d, want 5; stderr: %s", n, r.stderr)
+	if n := strings.Count(r.stderr, "waiting for capacity:"); n != 1 {
+		t.Errorf("progress lines = %d, want 1; stderr: %s", n, r.stderr)
 	}
 }
 

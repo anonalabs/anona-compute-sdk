@@ -52,6 +52,9 @@ type SandboxDetail struct {
 	Size     string            `json:"size,omitempty"`
 	Metadata map[string]string `json:"metadata,omitempty"`
 	State    string            `json:"state"`
+	// Pausing is an Anona extension: a pause has begun and not finished.
+	// State already reads "paused" while it is true.
+	Pausing bool `json:"pausing,omitempty"`
 	// Tailscale is an Anona extension: the sandbox's tailnet membership.
 	// Nil for a sandbox created without it.
 	Tailscale *TailscaleStatus `json:"tailscale,omitempty"`

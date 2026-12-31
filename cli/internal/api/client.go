@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -189,16 +190,28 @@ type Client struct {
 	// request with a capacity 503 (its database pool is full, say), and a
 	// list or a delete must not hang for minutes on it.
 	CapacityWait time.Duration
+	// ForkCapacityWait, when not zero, replaces CapacityWait for a fork
+	// (DefaultForkCapacityWait, say); negative means no long wait.
+	ForkCapacityWait time.Duration
 	// OnCapacityWait, when set, is told before each capacity wait: the error
 	// code, how long until the next try and how long it has waited so far.
 	// The CLI prints a progress line from it.
 	OnCapacityWait func(code string, next, elapsed time.Duration)
+	// OnPauseWait, when set, is told once per PauseSandbox or ConnectSandbox
+	// that has waited PauseNoticeAfter for a running pause to finish and is
+	// still waiting. The CLI prints a progress line from it.
+	OnPauseWait func()
 }
 
 // DefaultCapacityWait is how long a request waits for capacity when the
 // Client does not say: long enough for a pool host to launch and warm (4-8
 // minutes measured on 2026-11-12) with room to spare.
 const DefaultCapacityWait = 10 * time.Minute
+
+// DefaultForkCapacityWait is a fork's default instead. A copy can only start
+// on its source's server, so no host being added makes room for it: only
+// another sandbox there ending does. Ten minutes of silence read as a hang.
+const DefaultForkCapacityWait = 2 * time.Minute
 
 // capacityCodes are the error codes the gateway sends with a 503 when the
 // request will succeed once capacity arrives: no host has room yet (a pool
@@ -222,6 +235,12 @@ var capacityCodes = map[string]bool{
 // credential was accepted, so a new one does not help.
 func TeamInactive(err error) bool {
 	return StatusOf(err) == http.StatusForbidden && strings.HasPrefix(CodeOf(err), "tenant_")
+}
+
+// IsCapacity reports an error that is the gateway's "no capacity yet" answer
+// (a 503 with a capacity code), whether or not it was waited out.
+func IsCapacity(err error) bool {
+	return StatusOf(err) == http.StatusServiceUnavailable && capacityCodes[CodeOf(err)]
 }
 
 // isCapacityWait reports a response the gateway marked retryable because
@@ -421,12 +440,43 @@ func startsSandbox(ctx context.Context) context.Context {
 
 func isStartsSandbox(ctx context.Context) bool { return ctx.Value(startsSandboxKey{}) != nil }
 
+// forkKey marks a fork's request context, which ForkCapacityWait applies to.
+type forkKey struct{}
+
+// waitFor is the capacity wait of the request with ctx.
+func (c *Client) waitFor(ctx context.Context) time.Duration {
+	if c.ForkCapacityWait != 0 && ctx.Value(forkKey{}) != nil {
+		return c.ForkCapacityWait
+	}
+	return c.capacityWait()
+}
+
 // lifecycleKey marks a request context as one of the long lifecycle calls
 // that LifecycleTimeout covers.
 type lifecycleKey struct{}
 
 func lifecycleCall(ctx context.Context) context.Context {
 	return context.WithValue(ctx, lifecycleKey{}, true)
+}
+
+// resendableKey marks a request context as pause or connect, which end the
+// same way however often the server gets them. send sends one again when its
+// connection drops before the answer is read, and hands a sandbox_pausing
+// refusal back to the caller, which waits for that pause (awaitPause).
+type resendableKey struct{}
+
+func resendable(ctx context.Context) context.Context {
+	return context.WithValue(ctx, resendableKey{}, true)
+}
+
+func isResendable(ctx context.Context) bool { return ctx.Value(resendableKey{}) != nil }
+
+// droppedConnection reports a transport error that means the other end closed
+// or reset the connection. A timeout, a refused connection, a DNS or a TLS
+// error is not one.
+func droppedConnection(err error) bool {
+	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
+		errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE)
 }
 
 // attemptTimeout is the limit for one attempt of a request on ctx.
@@ -470,6 +520,7 @@ func (c *Client) send(ctx context.Context, replayable bool, method, path string,
 	var resp *http.Response
 	var data []byte
 	retries := 0
+	redialed := false
 	start := now()
 	attempts := 0
 	for attempt := 0; ; attempt++ {
@@ -512,6 +563,13 @@ func (c *Client) send(ctx context.Context, replayable bool, method, path string,
 		timedOut := limit > 0 && errors.Is(actx.Err(), context.DeadlineExceeded) && ctx.Err() == nil
 		cancel()
 		if err != nil {
+			if !redialed && !timedOut && ctx.Err() == nil && isResendable(ctx) && droppedConnection(err) {
+				redialed = true
+				if err := sleep(ctx, retryBackoff(0)); err != nil {
+					return resp, err
+				}
+				continue
+			}
 			if timedOut {
 				err = fmt.Errorf("%s %s: no answer within %s: %w", method, path, limit, err)
 			}
@@ -521,9 +579,9 @@ func (c *Client) send(ctx context.Context, replayable bool, method, path string,
 			c.Refresh()
 			continue
 		}
-		if code, ok := isCapacityWait(resp, data); ok && isStartsSandbox(ctx) && c.capacityWait() > 0 {
+		if code, ok := isCapacityWait(resp, data); ok && isStartsSandbox(ctx) && c.waitFor(ctx) > 0 {
 			elapsed := now().Sub(start)
-			if remaining := c.capacityWait() - elapsed; remaining > 0 {
+			if remaining := c.waitFor(ctx) - elapsed; remaining > 0 {
 				d := min(capacityJitter(capacityRetryDelay(resp.Header.Get("Retry-After"), remaining), rnd), remaining)
 				if c.OnCapacityWait != nil {
 					c.OnCapacityWait(code, d, elapsed)
@@ -533,6 +591,9 @@ func (c *Client) send(ctx context.Context, replayable bool, method, path string,
 				}
 				continue
 			}
+		}
+		if isResendable(ctx) && isPausing(resp, data) {
+			break // the server says retry; awaitPause asks for the state instead
 		}
 		if shouldRetry(resp, replayable) && retries < maxRetries && now().Sub(start) < maxRetryElapsed {
 			d, ok := retryAfterDelay(resp.Header.Get("Retry-After"))
@@ -659,6 +720,102 @@ func (c *Client) KillSandbox(ctx context.Context, id string) error {
 	return err
 }
 
+// codeSandboxPausing is the error_code of the 409 that refuses a pause or a
+// connect while a pause of the sandbox has not finished.
+const codeSandboxPausing = "sandbox_pausing"
+
+// PausePollInterval is how often a wait for a running pause reads the sandbox,
+// and PauseNoticeAfter how long it stays silent. Only tests change them.
+var (
+	PausePollInterval = 2 * time.Second
+	PauseNoticeAfter  = 3 * time.Second
+)
+
+// pauseWait is one call's waiting for a pause, over every awaitPause it needs.
+type pauseWait struct {
+	since time.Time // when the waiting began
+	told  bool      // OnPauseWait has been called
+}
+
+func isPausing(resp *http.Response, data []byte) bool {
+	if resp.StatusCode != http.StatusConflict {
+		return false
+	}
+	var body struct {
+		ErrorCode string `json:"error_code"`
+	}
+	return json.Unmarshal(data, &body) == nil && body.ErrorCode == codeSandboxPausing
+}
+
+func (c *Client) clock() time.Time {
+	if c.now != nil {
+		return c.now()
+	}
+	return time.Now()
+}
+
+// awaitPause reads the sandbox until no pause of it is in progress and returns
+// its state. refused is the sandbox_pausing answer that led here and start when
+// that request was first sent: the lifecycle attempt limit, counted from
+// start, and ctx bound the wait. When either runs out it returns refused,
+// saying the pause is still running.
+func (c *Client) awaitPause(ctx context.Context, id string, start time.Time, w *pauseWait, refused error) (string, error) {
+	if w.since.IsZero() {
+		w.since = c.clock()
+	}
+	limit := c.attemptTimeout(lifecycleCall(ctx))
+	sleep := c.sleep
+	if sleep == nil {
+		sleep = sleepCtx
+	}
+	stillRunning := func() error {
+		if errors.Is(ctx.Err(), context.Canceled) {
+			return ctx.Err()
+		}
+		var e *Error
+		if !errors.As(refused, &e) {
+			return refused
+		}
+		out := *e
+		out.Message = fmt.Sprintf("the pause of sandbox %q is still running; check its state later", id)
+		return &out
+	}
+	for {
+		d := PausePollInterval
+		pctx, cancel := ctx, context.CancelFunc(func() {})
+		if limit > 0 {
+			remaining := limit - c.clock().Sub(start)
+			if remaining <= 0 {
+				return "", stillRunning()
+			}
+			d = min(d, remaining)
+			pctx, cancel = context.WithTimeout(ctx, remaining)
+		}
+		err := sleep(pctx, d)
+		var sb *SandboxDetail
+		if err == nil {
+			sb, err = c.GetSandbox(pctx, id)
+		}
+		cancel()
+		switch {
+		case ctx.Err() != nil:
+			return "", stillRunning()
+		case err == nil && !sb.Pausing:
+			return sb.State, nil
+		}
+		// A read that failed says nothing about the pause, unless the
+		// sandbox is gone or the credential is refused.
+		switch StatusOf(err) {
+		case http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound:
+			return "", err
+		}
+		if !w.told && c.OnPauseWait != nil && c.clock().Sub(w.since) >= PauseNoticeAfter {
+			w.told = true
+			c.OnPauseWait()
+		}
+	}
+}
+
 // PauseSandbox calls POST /sandboxes/{sandboxID}/pause with
 // SandboxPauseRequest{memory}. It returns alreadyPaused=true on a 409 only
 // when the sandbox really is paused.
@@ -670,10 +827,25 @@ func (c *Client) KillSandbox(ctx context.Context, id string) error {
 // gateway's "already paused" answer carries no error_code, but neither do a
 // few refusals, so a 409 without one is confirmed by reading the sandbox's
 // state.
+//
+// sandbox_pausing means a pause is still running (an earlier attempt's, or
+// the server's own), so it is waited for: success once the sandbox is paused,
+// the 409 if it is running again.
 func (c *Client) PauseSandbox(ctx context.Context, id string, memory bool) (alreadyPaused bool, err error) {
-	ctx = lifecycleCall(ctx)
+	ctx = resendable(lifecycleCall(ctx))
 	body := map[string]bool{"memory": memory}
+	start := c.clock()
 	_, err = c.doReplayable(ctx, http.MethodPost, sandboxPath(id, "/pause"), nil, body, nil, http.StatusNoContent)
+	if CodeOf(err) == codeSandboxPausing {
+		state, werr := c.awaitPause(ctx, id, start, &pauseWait{}, err)
+		switch {
+		case werr != nil:
+			return false, werr
+		case state == "paused":
+			return false, nil
+		}
+		return false, err
+	}
 	if StatusOf(err) == http.StatusConflict && CodeOf(err) == "" {
 		if d, gerr := c.GetSandbox(ctx, id); gerr == nil && d.State == "paused" {
 			return true, nil
@@ -684,15 +856,27 @@ func (c *Client) PauseSandbox(ctx context.Context, id string, memory bool) (alre
 
 // ConnectSandbox calls POST /v2/sandboxes/{sandboxID}/connect with
 // ConnectSandboxV2{timeout}. It resumes a paused sandbox (201) or returns
-// a running one (200).
+// a running one (200). While a pause of it is still running (409
+// sandbox_pausing) it waits, then connects again.
 func (c *Client) ConnectSandbox(ctx context.Context, id string, timeoutSec int32) (sb *Sandbox, resumed bool, err error) {
-	ctx = startsSandbox(lifecycleCall(ctx))
+	ctx = resendable(startsSandbox(lifecycleCall(ctx)))
 	var out Sandbox
 	var body any
 	if timeoutSec != 0 {
 		body = map[string]int32{"timeout": timeoutSec}
 	}
-	resp, err := c.doReplayable(ctx, http.MethodPost, "/v2"+sandboxPath(id, "/connect"), nil, body, &out, http.StatusOK, http.StatusCreated)
+	start := c.clock()
+	var resp *http.Response
+	var wait pauseWait
+	for {
+		resp, err = c.doReplayable(ctx, http.MethodPost, "/v2"+sandboxPath(id, "/connect"), nil, body, &out, http.StatusOK, http.StatusCreated)
+		if CodeOf(err) != codeSandboxPausing {
+			break
+		}
+		if _, werr := c.awaitPause(ctx, id, start, &wait, err); werr != nil {
+			return nil, false, werr
+		}
+	}
 	if err != nil {
 		return nil, false, err
 	}
@@ -711,7 +895,7 @@ func (c *Client) SetTimeout(ctx context.Context, id string, timeoutSec int32) er
 // CreateSandbox it sends one Idempotency-Key, covering every copy, on every
 // attempt.
 func (c *Client) ForkSandbox(ctx context.Context, id string, count int32, timeoutSec *int32) ([]SandboxForkResult, error) {
-	ctx = ensureIdempotencyKey(startsSandbox(lifecycleCall(ctx)))
+	ctx = ensureIdempotencyKey(startsSandbox(lifecycleCall(context.WithValue(ctx, forkKey{}, true))))
 	body := map[string]int32{"count": count}
 	if timeoutSec != nil {
 		body["timeout"] = *timeoutSec

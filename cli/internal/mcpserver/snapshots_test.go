@@ -291,3 +291,35 @@ func TestForkSnapshotRollbackAnnotations(t *testing.T) {
 		}
 	}
 }
+
+// A fork the server has no room for says that no copy was made and the
+// source is untouched.
+func TestForkSandboxNoRoom(t *testing.T) {
+	hs := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(503)
+		w.Write([]byte(`{"code":503,"error_code":"sandbox_capacity_unavailable","message":"no room"}`))
+	}))
+	t.Cleanup(hs.Close)
+	srv := mcpserver.New(mcpserver.Config{API: &api.Client{BaseURL: hs.URL, APIKey: key, HTTP: hs.Client(), CapacityWait: -1}, Version: "test"})
+	st, ct := mcp.NewInMemoryTransports()
+	ctx := context.Background()
+	if _, err := srv.Connect(ctx, st, nil); err != nil {
+		t.Fatal(err)
+	}
+	cs, err := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "0"}, nil).Connect(ctx, ct, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { cs.Close() })
+	_, res := call(t, cs, "fork_sandbox", map[string]any{"sandbox_id": "src"})
+	if !res.IsError {
+		t.Fatal("a fork with no room did not fail")
+	}
+	b, _ := json.Marshal(res.Content)
+	for _, want := range []string{"no copy was made", "src is untouched and still running"} {
+		if !strings.Contains(string(b), want) {
+			t.Errorf("error lacks %q: %s", want, b)
+		}
+	}
+}

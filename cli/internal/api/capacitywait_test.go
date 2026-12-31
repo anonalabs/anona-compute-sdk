@@ -333,3 +333,26 @@ func TestForkWaitsForCapacity(t *testing.T) {
 		t.Errorf("requests = %d, want 7", got)
 	}
 }
+
+// ForkCapacityWait bounds a fork's wait and leaves a create's alone.
+func TestForkCapacityWait(t *testing.T) {
+	var forks, creates int32
+	fsrv := capacityServer(t, 1000, "sandbox_capacity_unavailable", "true", &forks)
+	c := &Client{BaseURL: fsrv.URL, HTTP: fsrv.Client(), sleep: noSleep, now: steppingClock(30 * time.Second),
+		CapacityWait: 10 * time.Minute, ForkCapacityWait: time.Minute}
+	if _, err := c.ForkSandbox(context.Background(), "src", 1, nil); !IsCapacity(err) {
+		t.Fatalf("fork err = %v, want the capacity 503", err)
+	}
+	// Checks at 30s retry; at 60s the minute is spent.
+	if got := atomic.LoadInt32(&forks); got != 2 {
+		t.Errorf("fork requests = %d, want 2", got)
+	}
+	csrv := capacityServer(t, 1000, "sandbox_capacity_unavailable", "true", &creates)
+	c.BaseURL, c.HTTP, c.now = csrv.URL, csrv.Client(), steppingClock(30*time.Second)
+	if _, err := c.CreateSandbox(context.Background(), NewSandboxV2{}); err == nil {
+		t.Fatal("create succeeded against a server that is always full")
+	}
+	if got := atomic.LoadInt32(&creates); got != 20 {
+		t.Errorf("create requests = %d, want 20 (the 10-minute wait)", got)
+	}
+}

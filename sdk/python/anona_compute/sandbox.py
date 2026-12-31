@@ -19,6 +19,7 @@ from anona_compute._config import (
 from anona_compute._extras import HelpRollbackMixin
 from anona_compute._guard import SettingsGuardMixin, guard_instance_methods
 from anona_compute.access import AccessMixin
+from anona_compute._lifecycle import LifecycleMixin
 from anona_compute._wait import CapacityWaitMixin
 from anona_compute.idle import IdlePause
 from anona_compute.live import Live
@@ -92,9 +93,10 @@ def anona_defaults(explicit: Mapping[str, Any] | None = None) -> ApiParams:
     return params
 
 
-class Sandbox(SettingsGuardMixin, CapacityWaitMixin, HelpRollbackMixin, AccessMixin):
+class Sandbox(SettingsGuardMixin, LifecycleMixin, CapacityWaitMixin, HelpRollbackMixin, AccessMixin):
     """Every ``e2b.Sandbox`` method works unchanged; ``live``, ``ssh`` and ``idle_pause`` are added, as are
-    preview links, public ports and ``rename`` (``anona_compute.access``), and ``create`` and ``connect`` wait for capacity when the fleet is full."""
+    preview links, public ports and ``rename`` (``anona_compute.access``), and ``create`` and ``connect`` wait for capacity when the fleet is full.
+    ``pause``, ``connect``, ``create`` and ``fork`` get a six minute request timeout unless you set ``request_timeout``."""
 
     @classmethod
     def _resolve_api_params(cls, **opts: Unpack[ApiParams]) -> ApiParams:

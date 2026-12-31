@@ -390,7 +390,8 @@ prepared.
 A create is retried only when the server says it is safe (Should-Retry: true,
 waiting Retry-After). When the server has no capacity yet (a host is starting,
 or the sandbox server is waking), a create waits up to --capacity-wait (10
-minutes by default) and prints a progress line on stderr each time it retries.
+minutes by default) and prints a line on stderr when it starts waiting and
+about once a minute after that.
 A 502, 503 or 504 without that header is not retried, because the sandbox may
 already have started: the command fails saying so, and you should list your
 sandboxes before creating again.
@@ -434,7 +435,7 @@ summary, and the command exits non-zero if any create failed.`,
 				return err
 			}
 			var outMu sync.Mutex
-			a.waitForCapacity(cl, o.capacityWait, &outMu)
+			a.waitForCapacity(cl, o.capacityWait, &outMu, false)
 			return o.createBatch(a, cl, req, &outMu)
 		},
 	}
@@ -477,15 +478,24 @@ func (o *createOpts) explainCreateError(err error) error {
 // commands wait for capacity: every other command fails a capacity 503
 // within the short retry budget.
 func capacityWaitFlag(c *cobra.Command, d *time.Duration, what string) {
-	c.Flags().DurationVar(d, "capacity-wait", envDuration(capacityWaitEnv, api.DefaultCapacityWait),
+	def := api.DefaultCapacityWait
+	if what == "fork" {
+		def = api.DefaultForkCapacityWait
+	}
+	c.Flags().DurationVar(d, "capacity-wait", envDuration(capacityWaitEnv, def),
 		"how long a "+what+" waits while the server has no capacity yet, e.g. a host is starting (0 = do not wait; env ANONA_COMPUTE_CAPACITY_WAIT, a duration or seconds)")
 }
 
+// capacityNoticeEvery is how often a capacity wait repeats its line on
+// stderr after the first one.
+const capacityNoticeEvery = time.Minute
+
 // waitForCapacity sets cl's capacity wait from --capacity-wait (0 turns the
-// long wait off) and prints a progress line on stderr before each wait, so
-// --json output on stdout stays clean. mu serialises those lines with the
-// command's own output.
-func (a *app) waitForCapacity(cl *api.Client, wait time.Duration, mu *sync.Mutex) {
+// long wait off) and prints a line on stderr at the first refusal and about
+// once a minute after it, so --json output on stdout stays clean. mu
+// serialises those lines with the command's own output. A fork says that it
+// waits for room on its source's server, the only place a copy can start.
+func (a *app) waitForCapacity(cl *api.Client, wait time.Duration, mu *sync.Mutex, fork bool) {
 	if v := a.getenv(capacityWaitEnv); strings.TrimSpace(v) != "" {
 		if _, ok := parseWait(v); !ok {
 			fmt.Fprintf(a.stderr, "anona-compute: warning: %s=%q is neither a duration (10m) nor a number of seconds (600); it is ignored\n", capacityWaitEnv, v)
@@ -495,7 +505,20 @@ func (a *app) waitForCapacity(cl *api.Client, wait time.Duration, mu *sync.Mutex
 	if cl.CapacityWait == 0 {
 		cl.CapacityWait = -1 // --capacity-wait 0: no long wait
 	}
+	printed := false
+	var last time.Duration
 	cl.OnCapacityWait = func(code string, next, elapsed time.Duration) {
+		if printed && elapsed-last < capacityNoticeEvery {
+			return
+		}
+		printed, last = true, elapsed
+		left := (wait - elapsed).Round(time.Second)
+		if fork && code == "sandbox_capacity_unavailable" {
+			mu.Lock()
+			fmt.Fprintf(a.stderr, "anona-compute: no room on this sandbox's server right now, still trying for up to %s; stop with Ctrl+C or set --capacity-wait\n", left)
+			mu.Unlock()
+			return
+		}
 		why := "no host has room yet; a host may be starting"
 		switch code {
 		case "sandbox_engine_starting":
@@ -506,9 +529,20 @@ func (a *app) waitForCapacity(cl *api.Client, wait time.Duration, mu *sync.Mutex
 			why = "capacity is being added"
 		}
 		mu.Lock()
-		fmt.Fprintf(a.stderr, "anona-compute: waiting for capacity: %s, retrying in %s (%s elapsed)\n",
-			why, next.Round(time.Second), elapsed.Round(time.Second))
+		fmt.Fprintf(a.stderr, "anona-compute: waiting for capacity: %s; still trying for up to %s; stop with Ctrl+C or set --capacity-wait\n",
+			why, left)
 		mu.Unlock()
+	}
+}
+
+// noticePauseWait prints one line on stderr when cl has to wait for a pause
+// that is still running; --json output stays without it.
+func (a *app) noticePauseWait(cl *api.Client) {
+	if a.json() {
+		return
+	}
+	cl.OnPauseWait = func() {
+		fmt.Fprintln(a.stderr, "anona-compute: waiting for the sandbox's pause to finish...")
 	}
 }
 
@@ -962,7 +996,9 @@ func newPauseCmd(a *app) *cobra.Command {
 running processes continue after resume.
 
 --mode filesystem (keep only the disk; resume cold-boots) is not yet
-supported: the platform has no disk-only pause, and it is refused.`,
+supported: the platform has no disk-only pause, and it is refused.
+
+--request-timeout limits each attempt, not the whole command.`,
 		Args: exactArgs(1, "SANDBOX_ID"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			memory := true
@@ -977,6 +1013,7 @@ supported: the platform has no disk-only pause, and it is refused.`,
 			if err != nil {
 				return err
 			}
+			a.noticePauseWait(cl)
 			already, err := cl.PauseSandbox(a.ctx, args[0], memory)
 			if err != nil {
 				return err
@@ -1010,7 +1047,10 @@ sandbox is left running; its timeout is only ever extended.
 
 When the server has no capacity yet (a host is starting, or the sandbox
 server is waking), a resume waits up to --capacity-wait (10 minutes by
-default) and prints a progress line on stderr each time it retries.`,
+default) and prints a line on stderr when it starts waiting and about once a
+minute after that.
+
+--request-timeout limits each attempt, not the whole command.`,
 		Args: exactArgs(1, "SANDBOX_ID"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			secs, err := parseSeconds(timeout, false)
@@ -1021,7 +1061,8 @@ default) and prints a progress line on stderr each time it retries.`,
 			if err != nil {
 				return err
 			}
-			a.waitForCapacity(cl, capacityWait, &sync.Mutex{})
+			a.waitForCapacity(cl, capacityWait, &sync.Mutex{}, false)
+			a.noticePauseWait(cl)
 			sb, resumed, err := cl.ConnectSandbox(a.ctx, args[0], secs)
 			if err != nil {
 				return err
@@ -1170,9 +1211,12 @@ reuse it. If the outcome is still unknown when the command gives up, it says
 so and prints the key: rerun the same command with --idempotency-key KEY to
 get the same forks instead of new ones.
 
-When the server has no capacity yet (a host is starting, or the sandbox
-server is waking), a fork waits up to --capacity-wait (10 minutes by default)
-and prints a progress line on stderr each time it retries.`,
+A copy can only start on the server its source runs on. When that server has
+no room, a fork waits up to --capacity-wait (2 minutes by default, shorter than
+a create's, because only another sandbox there ending makes room) and prints a
+line on stderr when it starts waiting and about once a minute after that. If
+the wait runs out, nothing was forked and the source is untouched and still
+running.`,
 		Args: exactArgs(1, "SANDBOX_ID"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			// The E2B SDK allows 1..20 (MAX_FORK_COUNT); the spec allows up to 100.
@@ -1194,10 +1238,19 @@ and prints a progress line on stderr each time it retries.`,
 			if err != nil {
 				return err
 			}
-			a.waitForCapacity(cl, capacityWait, &sync.Mutex{})
+			a.waitForCapacity(cl, capacityWait, &sync.Mutex{}, true)
 			// One key for the request, which covers every copy.
 			key := keyOr(idemKey)
 			res, err := cl.ForkSandbox(api.WithIdempotencyKey(a.ctx, key), args[0], int32(count), tp)
+			if err != nil && api.IsCapacity(err) {
+				waited := "after waiting " + capacityWait.String()
+				if capacityWait <= 0 {
+					waited = "and --capacity-wait is 0"
+				}
+				err = fmt.Errorf("no room on the server of %s, the only place its copies can start, %s; "+
+					"no fork was made, and %s is untouched and still running. Try again later, or wait longer with --capacity-wait: %w",
+					args[0], waited, args[0], err)
+			}
 			if err != nil {
 				return withKey(explainCeiling(err, ceilingFork), key, "fork", idemKey != "", false)
 			}

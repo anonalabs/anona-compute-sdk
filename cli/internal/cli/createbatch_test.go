@@ -67,11 +67,12 @@ func TestCreateWaitsForCapacityWithProgress(t *testing.T) {
 	if ids := strings.Fields(r.stdout); len(ids) != 1 {
 		t.Fatalf("stdout = %q", r.stdout)
 	}
-	if n := strings.Count(r.stderr, "waiting for capacity:"); n != 4 {
-		t.Errorf("progress lines = %d, want 4; stderr: %s", n, r.stderr)
+	// Four refusals inside a minute: one line, not one per retry.
+	if n := strings.Count(r.stderr, "waiting for capacity:"); n != 1 {
+		t.Errorf("progress lines = %d, want 1; stderr: %s", n, r.stderr)
 	}
-	if !strings.Contains(r.stderr, "retrying in 1s") {
-		t.Errorf("progress does not show the Retry-After: %s", r.stderr)
+	if !strings.Contains(r.stderr, "still trying for up to") || !strings.Contains(r.stderr, "Ctrl+C") {
+		t.Errorf("progress does not say how long or how to stop: %s", r.stderr)
 	}
 }
 
@@ -101,8 +102,8 @@ func TestResumeWaitsForCapacityWithProgress(t *testing.T) {
 	if got := jsonLines(t, r.stdout); len(got) != 1 || got[0]["status"] != "resumed" {
 		t.Fatalf("stdout = %q, want one resumed object", r.stdout)
 	}
-	if n := strings.Count(r.stderr, "waiting for capacity:"); n != 2 {
-		t.Errorf("progress lines = %d, want 2; stderr: %s", n, r.stderr)
+	if n := strings.Count(r.stderr, "waiting for capacity:"); n != 1 {
+		t.Errorf("progress lines = %d, want 1; stderr: %s", n, r.stderr)
 	}
 }
 

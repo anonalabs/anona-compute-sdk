@@ -25,12 +25,17 @@ With flags, replace it (PUT /sandboxes/{id}/network):
   anona-compute network <id> --internet --deny-out 10.0.0.0/8
   anona-compute network <id> --network-file policy.json
 
-An update replaces the whole policy: whatever the flags leave out is cleared,
-including header rules a vault binding added, unless the new policy repeats
-them. The one exception is the internet setting: without --internet or
---no-internet the sandbox keeps its current one. --network-file is a flat JSON
-document (allowOut, denyOut, allow_internet_access, rules) and cannot be
-combined with the other flags.
+An update replaces the whole outbound policy: whatever the flags leave out is
+cleared, including header rules a vault binding added, unless the new policy
+repeats them. Without --internet or --no-internet the sandbox keeps its current
+internet setting, and a --network-file holding only allowPublicTraffic and
+maskRequestHost keeps the whole policy (see below). --network-file is a flat
+JSON document (allowOut, denyOut, allow_internet_access, rules, rules_l7,
+dnsServers, allowPublicTraffic, maskRequestHost; the snake_case and camelCase
+spelling of each is accepted, such as allowInternetAccess or rulesL7) and
+cannot be combined with the other flags. httpsPorts is ignored, with a
+warning, but a file that holds it is still an update: the outbound rules it
+leaves out are cleared. A non-null egressProxy is refused.
 
 An update reads the policy before and after it, and prints a warning on stderr
 naming any allow-out, deny-out or rule entries it removed. Entries the platform

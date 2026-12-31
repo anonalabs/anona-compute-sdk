@@ -48,7 +48,7 @@ never sent to a host that only an ``E2B_*`` variable chose (``AnonaCredentialErr
 from importlib.metadata import PackageNotFoundError, version as _version
 
 from anona_compute import _auth
-from anona_compute._capacity import DEFAULT_WAIT_FOR_CAPACITY, CapacityWait
+from anona_compute._capacity import DEFAULT_FORK_WAIT_FOR_CAPACITY, DEFAULT_WAIT_FOR_CAPACITY, CapacityWait
 from anona_compute._config import (
     DEFAULT_API_URL,
     DEFAULT_DOMAIN,
@@ -108,6 +108,7 @@ __all__ = [
     "CapacityWait",
     "DEFAULT_API_URL",
     "DEFAULT_DOMAIN",
+    "DEFAULT_FORK_WAIT_FOR_CAPACITY",
     "DEFAULT_PREVIEW_TTL",
     "DEFAULT_WAIT_FOR_CAPACITY",
     "ENV_MAP",

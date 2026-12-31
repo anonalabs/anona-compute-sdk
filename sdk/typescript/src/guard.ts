@@ -250,7 +250,7 @@ const FORK_NETWORK_KEYS = ["network", "allowInternetAccess", "allow_internet_acc
 export function checkFork(opts: unknown): void {
   const set = "a fork has the settings of the sandbox it copies";
   const aliases = { network: set, allowInternetAccess: set, allow_internet_access: set, envs: set, metadata: set, lifecycle: set };
-  const known = [...E2B_KEYS.SandboxForkOpts, ...CONNECTION_KEYS];
+  const known = [...E2B_KEYS.SandboxForkOpts, ...CONNECTION_KEYS, "waitForCapacityMs", "onCapacityWait"];
   const network = Object.fromEntries(Object.entries(opts ?? {}).filter(([k]) => FORK_NETWORK_KEYS.includes(k)));
   refuseUnknown("fork", network, known, aliases);
   warnUnknown("fork", opts, known, aliases);

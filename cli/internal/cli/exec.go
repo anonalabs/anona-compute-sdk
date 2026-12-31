@@ -575,7 +575,8 @@ see anona-compute usage.
 
 When the server has no capacity yet (a host is starting, or the sandbox
 server is waking), the create waits up to --capacity-wait (10 minutes by
-default) and prints a progress line on stderr each time it retries.
+default) and prints a line on stderr when it starts waiting and about once a
+minute after that.
 
 ` + exitCodesHelp,
 		Annotations: map[string]string{annotationExit: "passthrough"},
@@ -608,7 +609,7 @@ default) and prints a progress line on stderr each time it retries.
 			sigCh, stop := watchSignals()
 			defer stop()
 			eo.signals, eo.outlives = sigCh, keep
-			a.waitForCapacity(cl, capacityWait, &sync.Mutex{})
+			a.waitForCapacity(cl, capacityWait, &sync.Mutex{}, false)
 			started := time.Now()
 			key := keyOr(co.idempotencyKey)
 			sb, stopped, err := a.createForRun(cl, req, key, co.idempotencyKey != "", sigCh)

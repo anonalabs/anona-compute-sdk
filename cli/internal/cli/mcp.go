@@ -62,7 +62,12 @@ exactly what you can. A viewer (or --read-only) gets the read-only tools only.`,
 			// the progress line on stderr, which is not the MCP stream. The
 			// client applies the long wait to those requests only, so every
 			// other tool still fails fast on a capacity answer.
-			a.waitForCapacity(cl, envDuration(capacityWaitEnv, api.DefaultCapacityWait), &sync.Mutex{})
+			a.waitForCapacity(cl, envDuration(capacityWaitEnv, api.DefaultCapacityWait), &sync.Mutex{}, false)
+			if _, set := parseWait(a.getenv(capacityWaitEnv)); !set {
+				// A fork tool waits 2 minutes, as the fork command does: only
+				// another sandbox on its source's server ending makes room.
+				cl.ForkCapacityWait = api.DefaultForkCapacityWait
+			}
 			cfg, err := a.mcpConfig(cl, s, readOnly)
 			if err != nil {
 				return err

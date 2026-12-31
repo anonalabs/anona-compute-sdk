@@ -30,6 +30,7 @@ import { Help, type AskForHelpOpts, type HelpRequest } from "./help.js";
 import { checkConnect, checkCreate, checkFork, checkKill, checkList, checkListSnapshots, checkPause, checkSetTimeout, E2B_KEYS, requireKnown, CONNECTION_KEYS } from "./guard.js";
 import type { RequestOpts } from "./http.js";
 import { IdlePause } from "./idle.js";
+import { LIFECYCLE_TIMEOUT_MS, orState, reconnectTimeoutMs } from "./lifecycle.js";
 import { Live } from "./live.js";
 import { type AnonaNetworkUpdate, checkNetworkUpdate, putIngress } from "./network.js";
 import { type RollbackOpts, type RollbackResult, rollback } from "./rollback.js";
@@ -45,6 +46,26 @@ export type AnonaSandboxOpts = SandboxOpts &
   };
 /** `Sandbox.connect` options: e2b's, plus the capacity wait. */
 export type AnonaSandboxConnectOpts = SandboxConnectOpts & CapacityWaitOpts;
+
+/** `Sandbox.fork` options: e2b's, plus the capacity wait. */
+export type AnonaSandboxForkOpts = SandboxForkOpts & CapacityWaitOpts;
+
+const isKeyHeader = (name: string) => name.toLowerCase() === "idempotency-key";
+
+function keyHeader(opts: SandboxApiOpts | undefined): string | undefined {
+  return Object.entries({ ...opts?.headers, ...opts?.apiHeaders }).find(([h]) => isKeyHeader(h))?.[1];
+}
+
+/**
+ * `opts` with an `Idempotency-Key` for one fork call, which e2b does not send. Every retry of the call carries
+ * the same key. A key the caller put in the headers is left as it is.
+ */
+function withForkKey(opts: SandboxApiOpts | undefined): { key: string; opts: SandboxApiOpts } {
+  const given = keyHeader(opts);
+  if (given !== undefined) return { key: given, opts: { ...opts } };
+  const key = crypto.randomUUID();
+  return { key, opts: { ...opts, apiHeaders: { ...opts?.apiHeaders, "Idempotency-Key": key } } };
+}
 
 /** `tailscale: true` rides in the create metadata, as `withTailscale` puts it; `false` takes it out again. */
 function applyTailscale(opts?: AnonaSandboxOpts): AnonaSandboxOpts | undefined {
@@ -66,12 +87,40 @@ const FILLED = Symbol("anona.filledDefaults");
  * The stock e2b `Sandbox` with Anona defaults, plus `live`, `ssh`,
  * `idlePause`, preview links, public ports and `rename`. `create` and `connect` wait for capacity: while the fleet is
  * full they retry a `503` marked `Should-Retry: true` after its `Retry-After`,
+ * as `fork` does,
  * for up to `waitForCapacityMs` (10 minutes by default, `0` turns it off).
+ *
+ * `pause`, `connect`, `create` and `fork` get a request timeout of five minutes
+ * unless you set `requestTimeoutMs`. A `pause` or `connect` whose connection is
+ * cut reads the sandbox's state before it fails; see `./lifecycle.ts`.
  *
  * A `timeoutMs` of `-1` (on `create`, `connect`, `fork` and `setTimeout`) means
  * no deadline, where the team has no maximum lifetime; see `./timeout.ts`.
  */
 export class Sandbox extends E2BSandbox {
+  /** The request timeout the caller gave when this object was made, if any. */
+  private givenRequestTimeoutMs?: number;
+
+  constructor(...args: ConstructorParameters<typeof E2BSandbox>) {
+    super(...args);
+    // A key belongs to one call. e2b keeps a call's headers on the sandbox it returns, where a later call
+    // would send the old key again.
+    const headers = this.connectionConfig.headers ?? {};
+    for (const name of Object.keys(headers)) if (isKeyHeader(name)) delete headers[name];
+  }
+
+  private static remember<T>(sandbox: T, requestTimeoutMs: number | undefined): T {
+    (sandbox as Sandbox).givenRequestTimeoutMs = requestTimeoutMs;
+    return sandbox;
+  }
+
+  /** The caller's request timeout for a call on this sandbox: the call's, else the one it was made with. */
+  private ownRequestTimeoutMs(opts?: { requestTimeoutMs?: number }): number | undefined {
+    if (opts?.requestTimeoutMs !== undefined) return opts.requestTimeoutMs;
+    const bound = this.connectionConfig.requestTimeoutMs;
+    return bound !== new ConnectionConfig().requestTimeoutMs ? bound : this.givenRequestTimeoutMs;
+  }
+
   protected static override resolveOpts<T extends ConnectionOpts>(opts?: T): T | undefined {
     const resolved = super.resolveOpts(opts) ?? ({} as T);
     // e2b passes options it already resolved back through here: Sandbox.create
@@ -114,28 +163,46 @@ export class Sandbox extends E2BSandbox {
     opts?: AnonaSandboxOpts,
   ): Promise<InstanceType<S>>;
   static override async create(templateOrOpts?: string | AnonaSandboxOpts, opts?: AnonaSandboxOpts) {
-    checkCreate(typeof templateOrOpts === "string" ? opts : templateOrOpts);
-    return typeof templateOrOpts === "string"
+    const given = typeof templateOrOpts === "string" ? opts : templateOrOpts;
+    checkCreate(given);
+    const sandbox = await (typeof templateOrOpts === "string"
       ? super.create(templateOrOpts, applyTailscale(opts))
-      : super.create(applyTailscale(templateOrOpts));
+      : super.create(applyTailscale(templateOrOpts)));
+    return this.remember(sandbox, this.resolveOpts(given)?.requestTimeoutMs);
   }
 
   /** Connect to a sandbox, resuming it if paused (e2b's `Sandbox.connect`), with the capacity wait. */
-  static override connect<S extends typeof E2BSandbox>(
+  static override async connect<S extends typeof E2BSandbox>(
     this: S,
     sandboxId: string,
     opts?: AnonaSandboxConnectOpts,
   ): Promise<InstanceType<S>> {
     checkConnect(opts);
-    return super.connect(sandboxId, opts) as Promise<InstanceType<S>>;
+    const self = this as unknown as typeof Sandbox;
+    const sandbox = (await super.connect(sandboxId, opts)) as InstanceType<S>;
+    return self.remember(sandbox, self.resolveOpts(opts)?.requestTimeoutMs);
   }
 
   /** Connect to this sandbox, resuming it if paused, with the capacity wait. */
   override async connect(opts?: AnonaSandboxConnectOpts): Promise<this> {
     checkConnect(opts);
-    const wired = withWireTimeout(opts);
-    return withAnonaAuthError(this.connectionConfig.domain, () =>
-      withCapacityWait("sandbox connect", wired, () => super.connect(wired)),
+    const wired = { ...withWireTimeout(opts), requestTimeoutMs: this.ownRequestTimeoutMs(opts) ?? LIFECYCLE_TIMEOUT_MS };
+    return orState(
+      () =>
+        withAnonaAuthError(this.connectionConfig.domain, () =>
+          withCapacityWait("sandbox connect", wired, () => super.connect(wired)),
+        ),
+      {
+        config: () => new ConnectionConfig({ ...this.connectionConfig, ...opts }),
+        sandboxId: this.sandboxId,
+        want: "running",
+        signal: opts?.signal,
+      },
+      async () => {
+        // Once more, so that a new `timeoutMs` is applied. The sandbox runs either way.
+        await super.connect({ ...wired, requestTimeoutMs: reconnectTimeoutMs(wired.requestTimeoutMs) }).catch(() => undefined);
+        return this;
+      },
     );
   }
 
@@ -147,26 +214,61 @@ export class Sandbox extends E2BSandbox {
   static override async fork<S extends typeof E2BSandbox>(
     this: S,
     sandboxId: string,
-    opts?: SandboxForkOpts,
+    opts?: AnonaSandboxForkOpts,
   ): Promise<Array<InstanceType<S> | Error>> {
     checkFork(opts);
-    return super.fork(sandboxId, opts) as Promise<Array<InstanceType<S> | Error>>;
+    const self = this as unknown as typeof Sandbox;
+    const forks = (await super.fork(sandboxId, opts)) as Array<InstanceType<S> | Error>;
+    const given = self.resolveOpts(opts)?.requestTimeoutMs;
+    for (const f of forks) if (!(f instanceof Error)) self.remember(f, given);
+    return forks;
+  }
+
+  /** `fork` of this sandbox. */
+  override async fork(opts?: AnonaSandboxForkOpts): Promise<Array<this | Error>> {
+    // As e2b does, but without the connection's default request timeout among the
+    // options, so that only a timeout the caller set counts as theirs.
+    const { requestTimeoutMs: _, ...merged } = { ...this.connectionConfig, ...opts } as AnonaSandboxForkOpts;
+    const own = this.ownRequestTimeoutMs(opts);
+    const ctor = this.constructor as unknown as typeof Sandbox;
+    return ctor.fork(this.sandboxId, own === undefined ? merged : { ...merged, requestTimeoutMs: own }) as Promise<
+      Array<this | Error>
+    >;
   }
 
   /** e2b's `pause`; an option it does not take is ignored with a warning. */
   override async pause(opts?: SandboxPauseOpts): Promise<boolean> {
     checkPause(opts);
-    return super.pause(opts);
+    const requestTimeoutMs = this.ownRequestTimeoutMs(opts) ?? LIFECYCLE_TIMEOUT_MS;
+    return orState(
+      () => super.pause({ ...opts, requestTimeoutMs }),
+      {
+        config: () => new ConnectionConfig({ ...this.connectionConfig, ...opts }),
+        sandboxId: this.sandboxId,
+        want: "paused",
+        signal: opts?.signal,
+      },
+      () => true,
+    );
   }
 
   static override async pause(sandboxId: string, opts?: SandboxPauseOpts): Promise<boolean> {
     checkPause(opts);
-    return super.pause(sandboxId, opts);
+    const requestTimeoutMs = this.resolveOpts(opts)?.requestTimeoutMs ?? LIFECYCLE_TIMEOUT_MS;
+    return orState(
+      () => super.pause(sandboxId, { ...opts, requestTimeoutMs }),
+      {
+        config: () => new ConnectionConfig(this.resolveOpts(opts)),
+        sandboxId,
+        want: "paused",
+        signal: opts?.signal,
+      },
+      () => true,
+    );
   }
 
   override async betaPause(opts?: SandboxPauseOpts): Promise<boolean> {
-    checkPause(opts);
-    return super.betaPause(opts);
+    return this.pause(opts);
   }
 
   /** e2b's `kill`; an option it does not take throws `InvalidArgumentError`, a misspelled connection option warns. */
@@ -218,15 +320,45 @@ export class Sandbox extends E2BSandbox {
     opts?: AnonaSandboxOpts,
   ): Promise<CreateResponse> {
     const wired = wireTimeoutMs(timeoutMs);
+    const resolved = this.resolveOpts(opts);
+    const timed: AnonaSandboxOpts = { ...opts, requestTimeoutMs: resolved?.requestTimeoutMs ?? LIFECYCLE_TIMEOUT_MS };
+    // One key per create call, the same on every retry, so that a retry is answered with the sandbox the
+    // first attempt made and never makes a second. A key the caller gave is left as it is.
+    let key = timed.idempotencyKey ?? keyHeader(resolved);
+    if (key === undefined) key = timed.idempotencyKey = crypto.randomUUID();
     return withAnonaAuthError(new ConnectionConfig(this.resolveOpts(opts)).domain, () =>
-      withCapacityWait("sandbox create", opts, () => super.createSandbox(template, wired, opts)),
+      withCapacityWait("sandbox create", opts, () => super.createSandbox(template, wired, timed), key),
     );
   }
 
   protected static override async connectSandbox(sandboxId: string, opts?: AnonaSandboxConnectOpts): Promise<CreateResponse> {
-    const wired = withWireTimeout(opts);
-    return withAnonaAuthError(new ConnectionConfig(this.resolveOpts(wired)).domain, () =>
-      withCapacityWait("sandbox connect", wired, () => super.connectSandbox(sandboxId, wired)),
+    const requestTimeoutMs = this.resolveOpts(opts)?.requestTimeoutMs ?? LIFECYCLE_TIMEOUT_MS;
+    const wired = { ...withWireTimeout(opts), requestTimeoutMs };
+    return orState(
+      () =>
+        withAnonaAuthError(new ConnectionConfig(this.resolveOpts(wired)).domain, () =>
+          withCapacityWait("sandbox connect", wired, () => super.connectSandbox(sandboxId, wired)),
+        ),
+      {
+        config: () => new ConnectionConfig(this.resolveOpts(opts)),
+        sandboxId,
+        want: "running",
+        signal: opts?.signal,
+      },
+      async (body) => {
+        try {
+          return await super.connectSandbox(sandboxId, { ...wired, requestTimeoutMs: reconnectTimeoutMs(requestTimeoutMs) });
+        } catch {
+          return {
+            sandboxId,
+            sandboxDomain: body.domain,
+            envdVersion: body.envdVersion,
+            envdAccessToken: body.envdAccessToken,
+            // The state read does not carry the traffic access token.
+            trafficAccessToken: undefined,
+          };
+        }
+      },
     );
   }
 
@@ -236,7 +368,15 @@ export class Sandbox extends E2BSandbox {
     count?: number,
     opts?: SandboxApiOpts,
   ): Promise<ForkResponse> {
-    return super.forkSandbox(sandboxId, wireTimeoutMs(timeoutMs), count, opts);
+    const requestTimeoutMs = this.resolveOpts(opts)?.requestTimeoutMs ?? LIFECYCLE_TIMEOUT_MS;
+    const wired = wireTimeoutMs(timeoutMs);
+    const { key, opts: timed } = withForkKey({ ...opts, requestTimeoutMs });
+    // Only an error for the whole request marked `Should-Retry: true` is retried, with the same key. A fork
+    // that made some copies and not others answers 201 with an error in the place of each missing one; that
+    // is an answer, returned as it is and never sent again.
+    return withAnonaAuthError(new ConnectionConfig(this.resolveOpts(opts)).domain, () =>
+      withCapacityWait("sandbox fork", opts, () => super.forkSandbox(sandboxId, wired, count, timed), key),
+    );
   }
 
   /** Live view: `token()`, `url()`, `revokeAll()`. */
