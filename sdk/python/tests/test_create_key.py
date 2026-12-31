@@ -120,6 +120,7 @@ def test_a_dropped_answer_names_its_key(gateway, wait):
 
 
 def test_the_desktop_create_sends_a_key(gateway):
+    pytest.importorskip("e2b_desktop")  # the desktop extra; the public CI installs only [test]
     desktop = pytest.importorskip("anona_compute.desktop")
     gateway.fail("/v2/sandboxes", 400, {"code": 400, "message": "stop before the desktop starts"})
     with pytest.raises(Exception, match="stop before"):

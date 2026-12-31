@@ -11,7 +11,6 @@ from fake_gateway import API_KEY
 
 import anona_compute
 from anona_compute import _lifecycle
-from anona_compute.desktop import Sandbox as DesktopSandbox
 
 SIX_MINUTES = 360.0
 
@@ -95,6 +94,8 @@ def test_callers_value_on_the_call_wins(gateway, timeouts):
 
 
 def test_desktop_sandbox_too(gateway):
+    pytest.importorskip("e2b_desktop")  # the desktop extra; the public CI installs only [test]
+    DesktopSandbox = pytest.importorskip("anona_compute.desktop").Sandbox
     assert issubclass(DesktopSandbox, _lifecycle.LifecycleMixin)
     mro = DesktopSandbox.__mro__
     assert mro.index(_lifecycle.LifecycleMixin) < mro.index(anona_compute.sandbox.CapacityWaitMixin)
