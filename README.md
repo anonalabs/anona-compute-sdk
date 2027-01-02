@@ -12,6 +12,7 @@ Documentation: **https://compute.anonalabs.com/docs**
 | `sdk/python` | `anona-compute`, Python extras on top of the stock `e2b` SDK: sandbox sizes, live view and SSH certificates | `pip install anona-compute` |
 | `sdk/typescript` | `@anona-labs/compute-sdk`, the same extras for TypeScript / JavaScript | `npm install @anona-labs/compute-sdk e2b` |
 | `skills/anona` | An agent skill (`SKILL.md`) that tells a coding agent what an Anona Compute sandbox is and how to work in it | Copy into your agent's skills folder |
+| `skills/anona-compute` | An agent skill that teaches a coding agent to create and use sandboxes from outside | `npx skills add anonalabs/anona-compute-sdk --skill anona-compute` |
 | `examples/` | Small runnable programs: create and run, sizes, preview links, live view, pause and resume | See [examples/README.md](examples/README.md) |
 | `cli` | `anona-compute`, the command-line tool and MCP server for agents (Go) | `npm install -g @anona-labs/anona-compute`, a binary from [Releases](https://github.com/anonalabs/anona-compute-sdk/releases), or `go install github.com/anonalabs/anona-compute-sdk/cli/cmd/anona-compute@latest` |
 
