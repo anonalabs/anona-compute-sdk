@@ -63,6 +63,7 @@ var (
 type CloseError struct {
 	Code   int
 	Reason string
+	URL    string // where to reconnect, with 4302 only
 }
 
 func (e *CloseError) Error() string { return fmt.Sprintf("stream closed %d: %s", e.Code, e.Reason) }
@@ -100,9 +101,10 @@ type Conn struct {
 	Refresh Refresher
 }
 
-// Dial opens url (ws://…/v1/tcp or /v1/ws), sends HELLO and waits for WELCOME.
-func Dial(ctx context.Context, url string, hello Hello, hc *http.Client) (*Conn, error) {
-	dctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+// dialOnce opens one socket, sends HELLO and waits for WELCOME. timeout covers
+// all three.
+func dialOnce(ctx context.Context, url string, hello Hello, hc *http.Client, timeout time.Duration) (*Conn, error) {
+	dctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	c, _, err := websocket.Dial(dctx, url, &websocket.DialOptions{HTTPClient: hc, CompressionMode: websocket.CompressionDisabled})
 	if err != nil {
@@ -133,7 +135,9 @@ func (c *Conn) read(ctx context.Context) (decoded, error) {
 	_, b, err := c.c.Read(ctx)
 	if err != nil {
 		if code := websocket.CloseStatus(err); code != -1 {
-			return decoded{}, &CloseError{Code: int(code)}
+			var wsErr websocket.CloseError
+			errors.As(err, &wsErr)
+			return decoded{}, &CloseError{Code: int(code), Reason: wsErr.Reason}
 		}
 		return decoded{}, err
 	}
@@ -145,9 +149,10 @@ func (c *Conn) read(ctx context.Context) (decoded, error) {
 		var m struct {
 			Code   int    `json:"code"`
 			Reason string `json:"reason"`
+			URL    string `json:"url"`
 		}
 		_ = json.Unmarshal(f.payload, &m)
-		return f, &CloseError{Code: m.Code, Reason: m.Reason}
+		return f, &CloseError{Code: m.Code, Reason: m.Reason, URL: m.URL}
 	}
 	return f, nil
 }

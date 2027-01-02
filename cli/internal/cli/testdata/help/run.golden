@@ -27,7 +27,7 @@ Usage:
   anona-compute run [flags] -- COMMAND [ARGS...]
 
 Flags:
-      --allow-out stringArray      host or address the sandbox may reach (repeatable); with --no-internet this is the allow-list: a host name on ports 80 and 443 only, an address on every port
+      --allow-out stringArray      host or address the sandbox may reach (repeatable); with --no-internet this is the allow-list: a host name on HTTPS (plain HTTP only if no rule denies, limits, adds a credential or names another host), an address on every port
       --auto-pause                 pause instead of delete when the timeout ends
       --capacity-wait duration     how long a run waits while the server has no capacity yet, e.g. a host is starting (0 = do not wait; env ANONA_COMPUTE_CAPACITY_WAIT, a duration or seconds) (default 10m0s)
       --cmd-timeout duration       stop waiting for the command after this long (0 = no limit)
