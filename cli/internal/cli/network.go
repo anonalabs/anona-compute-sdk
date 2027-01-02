@@ -121,7 +121,7 @@ allowPublicTraffic and maskRequestHost changes nothing the sandbox may reach.`,
 	f := c.Flags()
 	f.BoolVar(&internet, "internet", false, "give the sandbox internet access")
 	f.BoolVar(&noInternet, "no-internet", false, "take the sandbox's internet access away")
-	f.StringArrayVar(&allowOut, "allow-out", nil, "host or address the sandbox may reach (repeatable); with --no-internet this is the allow-list: a host name on ports 80 and 443 only, an address on every port")
+	f.StringArrayVar(&allowOut, "allow-out", nil, "host or address the sandbox may reach (repeatable); with --no-internet this is the allow-list: a host name on HTTPS (plain HTTP only if no rule denies, limits, adds a credential or names another host), an address on every port")
 	f.StringArrayVar(&denyOut, "deny-out", nil, "IPv4 address or CIDR the sandbox may not reach (repeatable)")
 	f.StringVar(&networkFile, "network-file", "", "JSON network policy (\"-\" reads stdin); replaces the flags above")
 	return c

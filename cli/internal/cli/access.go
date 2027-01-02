@@ -212,6 +212,14 @@ func streamErr(err error) error {
 		return &exitError{code: ExitQuota, err: err}
 	case 4409:
 		return fmt.Errorf("%w (the sandbox is paused; run `anona-compute resume`)", err)
+	case 4403:
+		// Exit 1, not 3: as with an inactive team on the API, signing in
+		// again would not help.
+		return fmt.Errorf("%w (access refused: the team may be suspended, or this is not allowed)", err)
+	case 4502:
+		return fmt.Errorf("%w (the service is restarting; try again)", err)
+	case 4503:
+		return fmt.Errorf("%w (temporarily unreachable; try again in a minute)", err)
 	}
 	return err
 }
